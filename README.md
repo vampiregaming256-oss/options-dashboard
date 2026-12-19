@@ -15,6 +15,14 @@ All data is public market data streamed live from Deribit straight to your brows
 | Options order flow | Every option trade with aggressor side, IV and premium; call/put buy/sell totals for the day |
 | Futures order flow | Footprint (1m/5m/15m), candle delta, POC, CVD, order book imbalance, big trades, funding (BTC/ETH perpetual) |
 
+## Trade engine (option buying only)
+- **Checklist:** 14 checks are scored separately for a call and a put: trend (5m EMA), VWAP, RSI, 30-min breakout, CVD, candle delta, order book, aggressive options flow, skew change, gamma near spot, funding, IV affordability (must pass), theta and contract liquidity (must pass).
+- **Signal:** fires when the weighted score is at or above the threshold (default 70%), the must-pass checks are green, and the setup holds for 20 s. Then a cooldown applies.
+- **Plan:** contract near the target delta (default 0.45) on an expiry 4–14 days out. Entry at the ask. Stop, T1 and T2 come from ATR(5m), converted to premium with delta and gamma. The stop is never tighter than 15% or 2× the spread, and loses at most 35%.
+- **During the trade:** stops and targets trigger on the option's mark price. At T1, book 50% and move the stop to breakeven; after that, the stop trails 15% under the peak. Exit alerts cover: stop, trailing stop, T2, setup invalidated, opposite signal, time stop (45 min without T1), expiry near, and an IV-crush warning.
+- **Review:** journal, win rate, expectancy in R, results by score and by exit reason. After 10 trades, each check's weight is re-tuned from how often trades won when it passed vs failed. Auto paper-trading builds this history with no money at risk.
+- Settings, journal and weights are saved in your browser only. Use Export/Import to move them to another device.
+
 COI starts counting from the first time you open the page each day. Your browser keeps that starting snapshot.
 
 CoinDCX does not publish options data through its API and refuses browser connections, so this page uses Deribit for everything.

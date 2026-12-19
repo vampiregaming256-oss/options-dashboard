@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Options buying dashboard</title>
+<title>Options buying dashboard + trade engine</title>
 <meta name="claude:search" content="Live crypto options buying dashboard for BTC and ETH: option chain with OI, change in OI, IV and greeks, DVOL volatility index, skew, order flow and a futures footprint chart.">
 <style>
 :root {
@@ -90,6 +90,34 @@ svg text { fill: var(--text-secondary); font-size: 10px; }
 .flowbar div { min-width: 2px; }
 .note { color: var(--text-muted); font-size: 11px; margin-top: 6px; }
 details summary { cursor: pointer; color: var(--text-secondary); }
+.hbtns { margin-left: auto; display: flex; gap: 6px; } .btn.sm { padding: 1px 6px; }
+.btn.primary { background: var(--buy); border-color: var(--buy); color: #fff; font-weight: 600; }
+.trgrid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 12px; }
+@media (max-width: 900px) { .trgrid { grid-template-columns: minmax(0, 1fr); } .hbtns { margin-left: 0; } .card h2 { flex-wrap: wrap; } }
+.trcard { background: var(--surface-2); border-radius: 10px; padding: 12px; margin-bottom: 10px; border: 1px solid var(--line); }
+.trcard.alert { border-color: var(--critical); box-shadow: 0 0 0 2px var(--critical) inset; }
+.trrow { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 4px 0; }
+.trbig { font-size: 20px; font-weight: 700; }
+.pill { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: var(--surface-1); color: var(--text-secondary); border: 1px solid var(--line); }
+.plan { margin: 8px 0; } .plan td { text-align: left; white-space: normal; padding: 4px 6px; } .plan td:first-child { color: var(--text-secondary); width: 110px; }
+.adv { margin: 8px 0; padding-left: 18px; } .adv li { margin: 3px 0; } .adv li.neg { font-weight: 700; font-size: 15px; }
+.meters { display: grid; gap: 8px; margin: 10px 0; } .meter { display: grid; grid-template-columns: 80px 1fr 44px; gap: 8px; align-items: center; }
+.meter .bar { position: relative; height: 10px; background: var(--surface-1); border-radius: 5px; } .meter .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; }
+.meter .bar b { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--warning); }
+.lad { position: relative; height: 46px; margin: 10px 8px 4px; border-top: 2px solid var(--line); }
+.lad .tick { position: absolute; top: 0; transform: translateX(-50%); font-size: 10px; text-align: center; color: var(--text-secondary); padding-top: 8px; white-space: nowrap; }
+.lad .tick i { position: absolute; top: -6px; left: 50%; width: 2px; height: 10px; background: currentColor; }
+.lad .tick.pos { color: var(--buy); } .lad .tick.neg { color: var(--sell); }
+.lad .now { position: absolute; top: -8px; width: 12px; height: 12px; border-radius: 50%; background: var(--warning); transform: translateX(-50%); border: 2px solid var(--surface-2); }
+.chk td:first-child, .chk th:first-child { text-align: left; white-space: normal; } .chk td { vertical-align: top; } .chk .sm { font-size: 10px; }
+.chk td:nth-child(2), .chk td:nth-child(3) { text-align: center; font-size: 14px; } .chk tr.tot td { font-weight: 700; border-top: 1px solid var(--line); }
+.sets { margin-top: 10px; } .setgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px 14px; margin-top: 8px; }
+.setgrid label { display: grid; gap: 3px; color: var(--text-secondary); font-size: 11px; } .setgrid label.ck { display: flex; gap: 6px; align-items: center; grid-column: 1 / -1; font-size: 12px; }
+.setgrid input[type=number], #ioBox, .noteIn { background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 16px; width: 100%; }
+.noteIn { font-size: 12px; min-width: 140px; padding: 2px 6px; } #ioBox { margin-top: 6px; font-size: 12px; }
+#toasts { position: fixed; right: 12px; bottom: 12px; z-index: 30; display: grid; gap: 8px; max-width: min(360px, calc(100vw - 24px)); }
+.toast { background: var(--surface-2); border: 1px solid var(--line); border-left: 4px solid var(--text-muted); border-radius: 8px; padding: 8px 12px; box-shadow: 0 6px 20px rgba(0,0,0,.4); cursor: pointer; }
+.toast.good { border-left-color: var(--buy); } .toast.exit { border-left-color: var(--critical); }
 </style>
 </head>
 <body>
@@ -106,6 +134,17 @@ details summary { cursor: pointer; color: var(--text-secondary); }
 <main>
   <section class="card span-12">
     <div class="tiles" id="tiles"></div>
+  </section>
+
+  <section class="card span-12" id="trader">
+    <h2>Trade engine <small>option buying only · checklist → signal → plan → live management</small>
+      <span class="hbtns"><button class="btn" data-act="alerts">🔕 Enable alerts</button><button class="btn" data-act="wake">Keep screen on</button></span></h2>
+    <div class="trgrid">
+      <div id="trSignal"></div>
+      <div id="trCheck"></div>
+    </div>
+    <details class="sets"><summary>Engine settings</summary><div id="trSettings" class="setgrid"></div></details>
+    <div class="note">Rule-based decision support, not a guarantee and not financial advice. Start with paper trades and go live only once the review shows a positive expectancy over at least 20–30 trades. Signals, trades and the journal run only while this page is open, and are saved in this browser only.</div>
   </section>
 
   <section class="card span-8">
@@ -168,6 +207,21 @@ details summary { cursor: pointer; color: var(--text-secondary); }
     <svg id="oiExpChart" width="100%" height="160"></svg>
   </section>
 </main>
+<section class="card" id="review" style="margin:0 12px 12px">
+  <h2>Trade journal &amp; review <small>the checklist re-weights itself from these results</small></h2>
+  <div class="tiles" id="rvTiles"></div>
+  <div class="trgrid" style="margin-top:10px">
+    <div><h2>Checklist performance</h2><div class="tape" style="max-height:none"><table id="rvItems"></table></div></div>
+    <div><h2>What works</h2><div id="rvBuckets"></div></div>
+  </div>
+  <h2 style="margin-top:12px">Trade log</h2>
+  <div class="tape"><table id="rvLog"></table></div>
+  <details class="sets"><summary>Backup / move journal to another device</summary>
+    <div class="trrow"><button class="btn" data-act="export">Export (copy)</button><button class="btn" data-act="import">Import pasted text</button><button class="btn" data-act="reset">Reset journal</button></div>
+    <textarea id="ioBox" rows="3" placeholder="Export puts your journal here. To import, paste the exported text here and press Import."></textarea>
+  </details>
+</section>
+<div id="toasts"></div>
 <footer style="padding:4px 14px 18px;color:var(--text-muted);font-size:11px">All data is live from Deribit, straight to your browser (options from Deribit options; footprint, CVD, order book and big trades from the Deribit perpetual). CoinDCX refuses connections from browser pages, so CoinDCX's own futures feed is only in the Python version. Information only, not trading advice.</footer>
 <div id="tip"></div>
 
@@ -205,7 +259,7 @@ const emptyAgg = () => ({ call_buy: 0, call_sell: 0, put_buy: 0, put_sell: 0 });
 
 const O = {}, F = {};
 for (const c of CUR) {
-  O[c] = { inst: new Map(), index: null, dvol: null, dvolHist: [], base: {}, baseSince: null, baseKey: null, flow: [], agg: emptyAgg(), flowDay: dayKey(), seenFlow: new Set() };
+  O[c] = { inst: new Map(), index: null, dvol: null, dvolHist: [], base: {}, baseSince: null, baseKey: null, flow: [], win: [], agg: emptyAgg(), flowDay: dayKey(), seenFlow: new Set() };
   F[c] = { inst: `${c}-PERPETUAL`, bids: [], asks: [], last: null, mark: null, funding: null, oi: null, vol24: null, chg24: null,
     candles: Object.fromEntries(TFS.map(t => [t, []])), cvd: 0, cvdHist: [], big: [], seen: new Set(), lastTs: 0 };
 }
@@ -257,8 +311,10 @@ function addOptionTrades(c, trades) {
     const prem = t.price * t.amount * (t.index_price || st.index || 0), side = t.direction === 'buy' ? 'buy' : 'sell';
     st.agg[`${p.call ? 'call' : 'put'}_${side}`] += prem;
     st.flow.unshift({ t: t.timestamp, inst: t.instrument_name, cp: p.call ? 'C' : 'P', side: side.toUpperCase(), qty: t.amount, px: t.price, iv: t.iv, usd: prem, block: !!t.block_trade_id, big: prem >= OPT_BIG_USD });
+    st.win.push({ t: t.timestamp, cp: p.call ? 'C' : 'P', side: side.toUpperCase(), usd: prem });
   }
   st.flow.sort((a, b) => b.t - a.t); if (st.flow.length > 300) st.flow.length = 300;
+  const cut = Date.now() - 3 * 3600000; if (st.win.length > 5000 || (st.win[0] && st.win[0].t < cut)) st.win = st.win.filter(x => x.t >= cut);
 }
 
 // ---- Deribit websocket (JSON-RPC)
@@ -310,9 +366,10 @@ async function resubscribe() {
   if (!ws || ws.readyState !== 1) return;
   const want = new Set();
   for (const c of CUR) {
-    const ex = expiries(c), pick = new Set([ex[0]]); if (sel.cur === c && sel.exp) pick.add(sel.exp);
+    const ex = expiries(c), pick = new Set([ex[0], ...(window.ENGINE_WANT?.[c]?.exps || [])]); if (sel.cur === c && sel.exp) pick.add(sel.exp);
     for (const [n, i] of O[c].inst) if (pick.has(i.exp)) want.add(`ticker.${n}.agg2`);
   }
+  for (const n of window.ENGINE_WANT?.insts || []) want.add(`ticker.${n}.agg2`);
   const add = [...want].filter(x => !tickSubs.has(x)), rem = [...tickSubs].filter(x => !want.has(x));
   for (let j = 0; j < rem.length; j += 100) await rpc('public/unsubscribe', { channels: rem.slice(j, j + 100) }).catch(() => { });
   for (let j = 0; j < add.length; j += 100) await rpc('public/subscribe', { channels: add.slice(j, j + 100) }).catch(() => { });
@@ -430,7 +487,7 @@ function buildState() {
       book: { bids: f.bids, asks: f.asks, bid_total: tb, ask_total: ta, imbalance: tb + ta ? (tb - ta) / (tb + ta) : null } },
   };
 }
-function tick() { try { S = buildState(); render(); } catch (e) { console.error(e); } }
+function tick() { try { S = buildState(); render(); window.afterTick?.(); } catch (e) { console.error(e); } }
 setInterval(tick, 1000);
 
 function seg(id, key, cast = x => x, onChange) {
@@ -805,5 +862,6 @@ function renderOIExp() {
 addEventListener('resize', () => S && render());
 connect();
 </script>
+<script src="trader.js"></script>
 </body>
 </html>
