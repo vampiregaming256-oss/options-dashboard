@@ -1,0 +1,809 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Options buying dashboard</title>
+<meta name="claude:search" content="Live crypto options buying dashboard for BTC and ETH: option chain with OI, change in OI, IV and greeks, DVOL volatility index, skew, order flow and a futures footprint chart.">
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #111111; --surface-1: #191919; --surface-2: #222222; --line: #2e2e2e;
+  --text-primary: #efefef; --text-secondary: #9c9c9c; --text-muted: #6f6f6f;
+  --call: #338ced;   /* identity: calls (categorical slot 1) */
+  --put: #e76624;    /* identity: puts  (categorical slot 2) */
+  --buy: #338ced;    /* polarity: buy aggression (diverging cool pole) */
+  --sell: #eb6263;   /* polarity: sell aggression (diverging warm pole) */
+  --neutral: #383838;
+  --good: #0aac23; --critical: #dc3c3d; --warning: #fbb315;
+  --atm: rgba(251,179,21,.12);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f4f4; --surface-1: #ffffff; --surface-2: #f6f6f6; --line: #e3e3e3;
+  --text-primary: #191919; --text-secondary: #666666; --text-muted: #8c8c8c;
+  --call: #257de0; --put: #f47230; --buy: #257de0; --sell: #ec4647; --neutral: #efefef;
+  --atm: rgba(242,166,0,.14);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text-primary);
+  font: 12px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.num, td, .mono { font-variant-numeric: tabular-nums; }
+header { position: sticky; top: 0; z-index: 5; background: var(--surface-1); border-bottom: 1px solid var(--line);
+  display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 8px 14px; }
+header h1 { font-size: 14px; margin: 0 8px 0 0; font-weight: 600; }
+.ctrl { display: flex; gap: 4px; align-items: center; color: var(--text-secondary); }
+.seg button, select, .btn { background: var(--surface-2); color: var(--text-primary); border: 1px solid var(--line);
+  padding: 4px 10px; border-radius: 6px; font: inherit; cursor: pointer; }
+.seg { display: inline-flex; } .seg button { border-radius: 0; margin-left: -1px; }
+.seg button:first-child { border-radius: 6px 0 0 6px; } .seg button:last-child { border-radius: 0 6px 6px 0; }
+.seg button.on { background: var(--text-primary); color: var(--surface-1); }
+.status { display: flex; gap: 10px; margin-left: auto; color: var(--text-secondary); }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+.ok { background: var(--good); } .bad { background: var(--critical); } .stale { background: var(--warning); }
+
+main { padding: 12px; display: grid; gap: 12px; grid-template-columns: repeat(12, 1fr); }
+.card { background: var(--surface-1); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0; }
+.card h2 { font-size: 12px; font-weight: 600; margin: 0 0 8px; display: flex; gap: 8px; align-items: baseline; }
+.card h2 small { font-weight: 400; color: var(--text-secondary); }
+.span-12 { grid-column: span 12; } .span-8 { grid-column: span 8; } .span-6 { grid-column: span 6; }
+.span-4 { grid-column: span 4; } .span-3 { grid-column: span 3; }
+@media (max-width: 1200px) { .span-8, .span-6, .span-4, .span-3 { grid-column: span 12; } }
+@media (max-width: 700px) { header { position: static; } main { padding: 8px; gap: 8px; } #fp { height: 440px; } }
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 8px; }
+.tile { background: var(--surface-2); border-radius: 8px; padding: 8px 10px; }
+.tile .l { color: var(--text-secondary); font-size: 11px; }
+.tile .v { font-size: 18px; font-weight: 600; margin-top: 2px; }
+.tile .s { color: var(--text-secondary); font-size: 11px; margin-top: 2px; }
+
+table { border-collapse: collapse; width: 100%; }
+th, td { padding: 3px 4px; text-align: right; white-space: nowrap; }
+th { color: var(--text-secondary); font-weight: 500; position: sticky; top: 0; background: var(--surface-1); z-index: 1; border-bottom: 1px solid var(--line); }
+tbody tr:hover td { background: var(--surface-2); }
+.chain-wrap { max-height: 560px; overflow: auto; }
+.chain td.k { text-align: center; font-weight: 600; background: var(--surface-2); }
+.chain th.k { text-align: center; }
+.chain tr.atm td { background: var(--atm); }
+.chain td.itm { background: rgba(127,127,127,.08); }
+.chain .grp-c { color: var(--call); } .chain .grp-p { color: var(--put); }
+.oibar { position: relative; }
+.oibar i { position: absolute; top: 3px; bottom: 3px; border-radius: 2px; opacity: .25; }
+.oibar.c i { right: 0; background: var(--call); } .oibar.p i { left: 0; background: var(--put); }
+.oibar span { position: relative; }
+.pos { color: var(--buy); } .neg { color: var(--sell); } .mut { color: var(--text-muted); }
+.legend { display: flex; gap: 12px; color: var(--text-secondary); font-size: 11px; margin-bottom: 4px; flex-wrap: wrap; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+svg text { fill: var(--text-secondary); font-size: 10px; }
+.axis line, .axis path { stroke: var(--line); }
+.tape { max-height: 300px; overflow: auto; }
+.tape td:first-child, .tape th:first-child { text-align: left; }
+.blk { font-size: 10px; padding: 0 4px; border-radius: 3px; background: var(--surface-2); color: var(--text-secondary); margin-left: 4px; }
+#fp { width: 100%; height: 520px; display: block; cursor: crosshair; }
+#tip { position: fixed; pointer-events: none; z-index: 20; background: var(--surface-2); color: var(--text-primary);
+  border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font-size: 11px; display: none; box-shadow: 0 4px 16px rgba(0,0,0,.35); }
+.book { display: grid; grid-template-columns: 1fr; font-size: 11px; }
+.brow { position: relative; display: grid; grid-template-columns: 1fr 1fr; padding: 1px 4px; }
+.brow i { position: absolute; top: 1px; bottom: 1px; right: 0; opacity: .25; border-radius: 2px; }
+.brow span { position: relative; } .brow span:last-child { text-align: right; }
+.flowbar { display: flex; height: 18px; border-radius: 4px; overflow: hidden; gap: 2px; margin: 4px 0 10px; }
+.flowbar div { min-width: 2px; }
+.note { color: var(--text-muted); font-size: 11px; margin-top: 6px; }
+details summary { cursor: pointer; color: var(--text-secondary); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Options Buying Dashboard</h1>
+  <div class="ctrl">Coin <span class="seg" id="curSeg"><button data-v="BTC" class="on">BTC</button><button data-v="ETH">ETH</button></span></div>
+  <div class="ctrl">Expiry <select id="expSel"></select></div>
+  <div class="ctrl">Footprint <span class="seg" id="tfSeg"><button data-v="60" class="on">1m</button><button data-v="300">5m</button><button data-v="900">15m</button></span></div>
+  <div class="ctrl">Strikes <span class="seg" id="rangeSeg"><button data-v="10">±10</button><button data-v="20" class="on">±20</button><button data-v="999">All</button></span></div>
+  <button class="btn" id="themeBtn" title="Toggle light / dark">◐</button>
+  <div class="status" id="status"></div>
+</header>
+
+<main>
+  <section class="card span-12">
+    <div class="tiles" id="tiles"></div>
+  </section>
+
+  <section class="card span-8">
+    <h2>Option chain <small id="chainSub"></small></h2>
+    <div class="legend"><span><span class="sw" style="background:var(--call)"></span>Calls</span><span><span class="sw" style="background:var(--put)"></span>Puts</span>
+      <span>Shaded = in the money · highlighted row = ATM · COI = OI change since <span id="coiSince">—</span></span></div>
+    <div class="chain-wrap"><table class="chain" id="chain"></table></div>
+    <div class="note">Option prices are Deribit (<span id="settleCur">BTC</span>-settled, shown in USD). Greeks per 1 coin: Δ delta, Γ gamma (×10⁻⁵), Θ theta USD/day, Vega USD per 1 IV point. Qty in coins.</div>
+  </section>
+
+  <section class="card span-4">
+    <h2>Volatility index (DVOL) <small>30-day implied vol, crypto "VIX"</small></h2>
+    <svg id="dvolChart" width="100%" height="170"></svg>
+    <h2 style="margin-top:12px">IV term structure &amp; 25Δ skew</h2>
+    <div class="legend"><span><span class="sw" style="background:var(--call)"></span>ATM IV</span><span><span class="sw" style="background:var(--put)"></span>25Δ risk reversal (call − put IV)</span></div>
+    <svg id="termChart" width="100%" height="170"></svg>
+    <div class="note">Negative risk reversal = puts priced richer than calls (downside fear). Positive = call demand.</div>
+  </section>
+
+  <section class="card span-6">
+    <h2>Open interest &amp; change by strike <small id="oiSub"></small></h2>
+    <div class="legend"><span><span class="sw" style="background:var(--call)"></span>Call</span><span><span class="sw" style="background:var(--put)"></span>Put</span><span>solid = OI · outlined = COI (change)</span></div>
+    <svg id="oiChart" width="100%" height="260"></svg>
+  </section>
+
+  <section class="card span-6">
+    <h2>IV smile <small id="smileSub"></small></h2>
+    <div class="legend"><span><span class="sw" style="background:var(--call)"></span>Mark IV (OTM option at each strike)</span><span><span class="sw" style="background:var(--call);opacity:.25"></span>Bid–ask IV range</span><span>dashed line = forward price</span></div>
+    <svg id="smileChart" width="100%" height="260"></svg>
+  </section>
+
+  <section class="card span-8">
+    <h2>Footprint — perpetual futures <small id="fpSub"></small></h2>
+    <div class="legend"><span><span class="sw" style="background:var(--sell)"></span>Sell aggression (left: bid × )</span><span><span class="sw" style="background:var(--buy)"></span>Buy aggression (right: × ask)</span><span>outlined row = POC (most volume) · bottom: candle delta</span></div>
+    <canvas id="fp"></canvas>
+    <h2 style="margin-top:10px">Cumulative volume delta (CVD) <small>since dashboard start</small></h2>
+    <svg id="cvdChart" width="100%" height="120"></svg>
+  </section>
+
+  <section class="card span-4">
+    <h2>Order book — perpetual futures <small id="bookSub"></small></h2>
+    <div id="bookImb"></div>
+    <div class="book" id="book"></div>
+    <h2 style="margin-top:12px">Big futures trades <small id="bigSub"></small></h2>
+    <div class="tape"><table id="bigTape"></table></div>
+  </section>
+
+  <section class="card span-6">
+    <h2>Options order flow <small>Deribit trades today (since 08:00 UTC), premium in USD</small></h2>
+    <div id="flowAgg"></div>
+    <div class="tape"><table id="flowTape"></table></div>
+  </section>
+
+  <section class="card span-6">
+    <h2>Gamma exposure by strike <small>GEX, USD per 1% move (call γ·OI − put γ·OI)</small></h2>
+    <div class="legend"><span><span class="sw" style="background:var(--buy)"></span>Positive (pinning / lower vol)</span><span><span class="sw" style="background:var(--sell)"></span>Negative (moves accelerate)</span></div>
+    <svg id="gexChart" width="100%" height="220"></svg>
+    <h2 style="margin-top:8px">Open interest by expiry</h2>
+    <div class="legend"><span><span class="sw" style="background:var(--call)"></span>Call OI</span><span><span class="sw" style="background:var(--put)"></span>Put OI</span></div>
+    <svg id="oiExpChart" width="100%" height="160"></svg>
+  </section>
+</main>
+<footer style="padding:4px 14px 18px;color:var(--text-muted);font-size:11px">All data is live from Deribit, straight to your browser (options from Deribit options; footprint, CVD, order book and big trades from the Deribit perpetual). CoinDCX refuses connections from browser pages, so CoinDCX's own futures feed is only in the Python version. Information only, not trading advice.</footer>
+<div id="tip"></div>
+
+<script>
+// ---------------------------------------------------------------- live data engine (runs in the browser)
+// Options, DVOL and option flow: Deribit. Futures order flow (footprint, CVD, book, big trades, funding):
+// Deribit BTC/ETH perpetual. CoinDCX refuses browser connections, so it is only in the Python version.
+const CUR = ['BTC', 'ETH'], BUCKET = { BTC: 10, ETH: 1 }, BIG_USD = { BTC: 50000, ETH: 25000 }, OPT_BIG_USD = 10000;
+const TFS = [60, 300, 900], NCANDLES = 40, DAY = 86400000;
+const MON = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 };
+const sel = { cur: 'BTC', exp: null, tf: 60, range: 20 };
+let S = null;
+const $ = id => document.getElementById(id);
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+function parseInst(n) {
+  const a = n.split('-'); if (a.length !== 4) return null;
+  const e = a[1], m = MON[e.slice(-5, -2)]; if (!m) return null;
+  return { exp: e, ts: Date.UTC(2000 + +e.slice(-2), m - 1, +e.slice(0, -5), 8), k: parseFloat(a[2].replace('d', '.')), call: a[3] === 'C' };
+}
+function erf(x) { // Abramowitz-Stegun 7.1.26
+  const s = Math.sign(x); x = Math.abs(x); const t = 1 / (1 + 0.3275911 * x);
+  return s * (1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x));
+}
+const ncdf = x => 0.5 * (1 + erf(x / Math.SQRT2)), npdf = x => Math.exp(-0.5 * x * x) / Math.sqrt(2 * Math.PI);
+function greeks(F, K, T, iv, call) { // Black-76, r = 0 (Deribit's model); iv in %
+  if (!F || !K || T <= 0 || !iv) return null;
+  const s = iv / 100, sq = Math.sqrt(T), d1 = (Math.log(F / K) + 0.5 * s * s * T) / (s * sq), pdf = npdf(d1);
+  return { delta: call ? ncdf(d1) : ncdf(d1) - 1, gamma: pdf / (F * s * sq), theta: -F * pdf * s / (2 * sq) / 365, vega: F * pdf * sq / 100 };
+}
+const dayKey = () => new Date(Date.now() - 8 * 3600000).toISOString().slice(0, 10); // Deribit day rolls 08:00 UTC
+const dayStart = () => { const d = new Date(); d.setUTCHours(8, 0, 0, 0); if (d > new Date()) d.setTime(d - DAY); return +d; };
+const store = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { } } };
+const emptyAgg = () => ({ call_buy: 0, call_sell: 0, put_buy: 0, put_sell: 0 });
+
+const O = {}, F = {};
+for (const c of CUR) {
+  O[c] = { inst: new Map(), index: null, dvol: null, dvolHist: [], base: {}, baseSince: null, baseKey: null, flow: [], agg: emptyAgg(), flowDay: dayKey(), seenFlow: new Set() };
+  F[c] = { inst: `${c}-PERPETUAL`, bids: [], asks: [], last: null, mark: null, funding: null, oi: null, vol24: null, chg24: null,
+    candles: Object.fromEntries(TFS.map(t => [t, []])), cvd: 0, cvdHist: [], big: [], seen: new Set(), lastTs: 0 };
+}
+const STATUS = { ws: false, chain: 0, book: 0 };
+
+function upsert(c, name) {
+  const st = O[c]; let i = st.inst.get(name);
+  if (!i) { const p = parseInst(name); if (!p) return null; i = { name, exp: p.exp, exp_ts: p.ts, strike: p.k, call: p.call }; st.inst.set(name, i); }
+  return i;
+}
+function expiries(c) {
+  const now = Date.now(), e = new Map();
+  for (const i of O[c].inst.values()) if (i.exp_ts > now) e.set(i.exp, i.exp_ts);
+  return [...e].sort((a, b) => a[1] - b[1]).map(x => x[0]);
+}
+function ensureBaseline(c) {
+  const st = O[c], key = dayKey(); if (st.baseKey === key) return;
+  const saved = store.get(`oi_base_${c}_${key}`);
+  if (saved) { st.base = saved.oi; st.baseSince = saved.since; }
+  else { st.base = {}; for (const [n, i] of st.inst) st.base[n] = i.oi || 0; st.baseSince = Date.now(); store.set(`oi_base_${c}_${key}`, { since: st.baseSince, oi: st.base }); }
+  st.baseKey = key;
+  try { for (let j = localStorage.length - 1; j >= 0; j--) { const k = localStorage.key(j); if (k && k.startsWith(`oi_base_${c}_`) && k < `oi_base_${c}_${new Date(Date.now() - 7 * DAY).toISOString().slice(0, 10)}`) localStorage.removeItem(k); } } catch { }
+}
+
+// ---- trades -> footprint / CVD / big trades
+function addPerpTrade(c, t) {
+  const f = F[c]; if (f.seen.has(t.trade_id)) return; f.seen.add(t.trade_id);
+  if (f.seen.size > 20000) f.seen = new Set([...f.seen].slice(-10000));
+  const p = t.price, q = t.amount / p, sell = t.direction === 'sell', ts = t.timestamp; // amount is USD -> coins
+  f.last = p; f.lastTs = Math.max(f.lastTs, ts); f.cvd += sell ? -q : q;
+  const sec = Math.floor(ts / 1000), h = f.cvdHist;
+  if (h.length && h[h.length - 1][0] === sec) h[h.length - 1][1] = f.cvd; else { h.push([sec, f.cvd]); if (h.length > 900) h.shift(); }
+  const lvl = Math.floor(p / BUCKET[c]) * BUCKET[c];
+  for (const tf of TFS) {
+    const dq = f.candles[tf], start = Math.floor(sec / tf) * tf; let k = dq[dq.length - 1];
+    if (!k || k.t < start) { k = { t: start, o: p, h: p, l: p, c: p, buy: 0, sell: 0, n: 0, lv: new Map() }; dq.push(k); if (dq.length > NCANDLES) dq.shift(); }
+    else if (k.t > start) { k = dq.find(x => x.t === start); if (!k) continue; }
+    k.h = Math.max(k.h, p); k.l = Math.min(k.l, p); if (k === dq[dq.length - 1]) k.c = p; k.n++;
+    const a = k.lv.get(lvl) || [0, 0]; if (sell) { k.sell += q; a[1] += q; } else { k.buy += q; a[0] += q; } k.lv.set(lvl, a);
+  }
+  if (t.amount >= BIG_USD[c]) { f.big.unshift({ t: ts, p, q, usd: t.amount, side: sell ? 'SELL' : 'BUY' }); if (f.big.length > 60) f.big.pop(); }
+}
+function addOptionTrades(c, trades) {
+  const st = O[c];
+  if (st.flowDay !== dayKey()) { st.flowDay = dayKey(); st.agg = emptyAgg(); st.seenFlow.clear(); }
+  for (const t of trades) {
+    if (st.seenFlow.has(t.trade_id) || t.timestamp < dayStart()) continue; st.seenFlow.add(t.trade_id);
+    const p = parseInst(t.instrument_name); if (!p) continue;
+    const prem = t.price * t.amount * (t.index_price || st.index || 0), side = t.direction === 'buy' ? 'buy' : 'sell';
+    st.agg[`${p.call ? 'call' : 'put'}_${side}`] += prem;
+    st.flow.unshift({ t: t.timestamp, inst: t.instrument_name, cp: p.call ? 'C' : 'P', side: side.toUpperCase(), qty: t.amount, px: t.price, iv: t.iv, usd: prem, block: !!t.block_trade_id, big: prem >= OPT_BIG_USD });
+  }
+  st.flow.sort((a, b) => b.t - a.t); if (st.flow.length > 300) st.flow.length = 300;
+}
+
+// ---- Deribit websocket (JSON-RPC)
+let ws = null, rid = 10, pend = new Map(), tickSubs = new Set();
+const rpc = (method, params = {}) => new Promise((res, rej) => {
+  if (!ws || ws.readyState !== 1) return rej(new Error('not connected'));
+  const id = ++rid; pend.set(id, { res, rej }); ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+  setTimeout(() => pend.has(id) && (pend.delete(id), rej(new Error('timeout ' + method))), 20000);
+});
+
+async function loadSummary() {
+  for (const c of CUR) {
+    try {
+      const rows = await rpc('public/get_book_summary_by_currency', { currency: c, kind: 'option' }), st = O[c], live = new Set();
+      for (const r of rows) {
+        const i = upsert(c, r.instrument_name); if (!i) continue; live.add(r.instrument_name);
+        i.oi = r.open_interest || 0; i.vol = r.volume || 0; i.under = r.underlying_price;
+        if (!i.tick_ts || Date.now() - i.tick_ts > 15000) { i.bid = r.bid_price; i.ask = r.ask_price; }
+        if (i.mark == null) i.mark = r.mark_price; if (i.iv == null) i.iv = r.mark_iv;
+        if (r.estimated_delivery_price) st.index = r.estimated_delivery_price;
+      }
+      for (const n of [...st.inst.keys()]) if (!live.has(n)) st.inst.delete(n);
+      ensureBaseline(c); STATUS.chain = Date.now();
+    } catch (e) { console.warn('summary', c, e); }
+  }
+}
+async function loadHistory() {
+  const now = Date.now();
+  for (const c of CUR) {
+    try {
+      const r = await rpc('public/get_volatility_index_data', { currency: c, start_timestamp: now - DAY, end_timestamp: now, resolution: '60' });
+      O[c].dvolHist = r.data.map(p => [p[0], p[4]]).sort((a, b) => a[0] - b[0]); if (O[c].dvolHist.length) O[c].dvol = O[c].dvolHist.at(-1)[1];
+    } catch (e) { console.warn('dvol', e); }
+    try {
+      let t0 = dayStart(), all = [];
+      for (let pg = 0; pg < 30; pg++) {
+        const r = await rpc('public/get_last_trades_by_currency_and_time', { currency: c, kind: 'option', start_timestamp: t0, end_timestamp: Date.now(), count: 1000, sorting: 'asc' });
+        all = all.concat(r.trades); if (!r.has_more || !r.trades.length) break; t0 = r.trades.at(-1).timestamp + 1;
+      }
+      addOptionTrades(c, all);
+    } catch (e) { console.warn('flow history', e); }
+    try {
+      const r = await rpc('public/get_last_trades_by_instrument', { instrument_name: F[c].inst, count: 1000, sorting: 'desc' });
+      r.trades.slice().reverse().forEach(t => addPerpTrade(c, t));
+    } catch (e) { console.warn('perp history', e); }
+  }
+}
+async function resubscribe() {
+  if (!ws || ws.readyState !== 1) return;
+  const want = new Set();
+  for (const c of CUR) {
+    const ex = expiries(c), pick = new Set([ex[0]]); if (sel.cur === c && sel.exp) pick.add(sel.exp);
+    for (const [n, i] of O[c].inst) if (pick.has(i.exp)) want.add(`ticker.${n}.agg2`);
+  }
+  const add = [...want].filter(x => !tickSubs.has(x)), rem = [...tickSubs].filter(x => !want.has(x));
+  for (let j = 0; j < rem.length; j += 100) await rpc('public/unsubscribe', { channels: rem.slice(j, j + 100) }).catch(() => { });
+  for (let j = 0; j < add.length; j += 100) await rpc('public/subscribe', { channels: add.slice(j, j + 100) }).catch(() => { });
+  tickSubs = want;
+}
+function onSub(ch, d) {
+  if (ch.startsWith('ticker.')) {
+    if (d.instrument_name.endsWith('-PERPETUAL')) {
+      const f = F[d.instrument_name.split('-')[0]]; if (!f) return;
+      Object.assign(f, { mark: d.mark_price, funding: d.funding_8h, oi: d.open_interest, vol24: d.stats?.volume_usd, chg24: d.stats?.price_change });
+      if (f.last == null) f.last = d.last_price; return;
+    }
+    const c = d.instrument_name.split('-')[0], i = O[c] && upsert(c, d.instrument_name); if (!i) return;
+    Object.assign(i, { tick_ts: d.timestamp, bid: d.best_bid_price, ask: d.best_ask_price, bid_qty: d.best_bid_amount, ask_qty: d.best_ask_amount,
+      bid_iv: d.bid_iv, ask_iv: d.ask_iv, mark: d.mark_price, iv: d.mark_iv, oi: d.open_interest ?? i.oi, under: d.underlying_price, dg: d.greeks });
+    if (d.stats?.volume != null) i.vol = d.stats.volume; if (d.index_price) O[c].index = d.index_price;
+  } else if (ch.startsWith('markprice.options.')) {
+    const c = ch.split('.')[2].slice(0, 3).toUpperCase();
+    for (const r of d) { const i = upsert(c, r.instrument_name); if (i && (!i.tick_ts || Date.now() - i.tick_ts > 5000)) { i.mark = r.mark_price; i.iv = r.iv * 100; } }
+  } else if (ch.startsWith('trades.option.')) addOptionTrades(ch.split('.')[2], d);
+  else if (ch.startsWith('trades.')) { const c = ch.split('.')[1].split('-')[0]; d.forEach(t => addPerpTrade(c, t)); }
+  else if (ch.startsWith('book.')) {
+    const c = ch.split('.')[1].split('-')[0], f = F[c];
+    f.bids = d.bids.map(([p, a]) => [p, a / p]); f.asks = d.asks.map(([p, a]) => [p, a / p]); STATUS.book = Date.now();
+  } else if (ch.startsWith('deribit_volatility_index.')) {
+    const st = O[d.index_name.split('_')[0].toUpperCase()]; st.dvol = d.volatility;
+    const mn = Math.floor(d.timestamp / 60000) * 60000, h = st.dvolHist;
+    if (h.length && h.at(-1)[0] >= mn) h.at(-1)[1] = d.volatility; else { h.push([mn, d.volatility]); if (h.length > 1500) h.shift(); }
+  }
+}
+function connect() {
+  ws = new WebSocket('wss://www.deribit.com/ws/api/v2'); tickSubs = new Set();
+  ws.onopen = async () => {
+    STATUS.ws = true;
+    const chans = CUR.flatMap(c => [`deribit_volatility_index.${c.toLowerCase()}_usd`, `markprice.options.${c.toLowerCase()}_usd`, `trades.option.${c}.100ms`,
+      `trades.${c}-PERPETUAL.100ms`, `book.${c}-PERPETUAL.none.20.100ms`, `ticker.${c}-PERPETUAL.agg2`]);
+    try {
+      await rpc('public/set_heartbeat', { interval: 30 });
+      await loadSummary(); await loadHistory();
+      await rpc('public/subscribe', { channels: chans }); await resubscribe();
+    } catch (e) { console.warn('startup', e); }
+  };
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.id && pend.has(m.id)) { const p = pend.get(m.id); pend.delete(m.id); m.error ? p.rej(m.error) : p.res(m.result); return; }
+    if (m.method === 'heartbeat') { if (m.params.type === 'test_request') ws.send(JSON.stringify({ jsonrpc: '2.0', id: ++rid, method: 'public/test', params: {} })); return; }
+    if (m.method === 'subscription') onSub(m.params.channel, m.params.data);
+  };
+  ws.onclose = () => { STATUS.ws = false; for (const p of pend.values()) p.rej(new Error('closed')); pend.clear(); setTimeout(connect, 3000); };
+}
+setInterval(() => STATUS.ws && loadSummary(), 10000);
+setInterval(() => resubscribe().catch(() => { }), 2000);
+
+// ---- analytics -> S (same shape the renderers use)
+const r6 = (x, n = 6) => x == null || isNaN(x) ? null : +x.toFixed(n);
+function enrich(i, idx, now) {
+  const T = (i.exp_ts - now) / (365 * DAY), Fw = i.under || idx;
+  let g = i.dg; if (!g || !i.tick_ts || i.tick_ts < now - 15000) g = greeks(Fw, i.strike, T, i.iv, i.call);
+  return [Fw, T, g];
+}
+function buildChain(st, exp, now) {
+  const idx = st.index || 0, rows = new Map(); let Fe = null;
+  for (const i of st.inst.values()) {
+    if (i.exp !== exp) continue;
+    const [Fw, , g] = enrich(i, idx, now); Fe = Fe || Fw;
+    const base = st.base[i.name], oi = i.oi || 0, r = rows.get(i.strike) || { k: i.strike };
+    r[i.call ? 'C' : 'P'] = { oi: r6(oi, 1), coi: base != null ? r6(oi - base, 1) : null, vol: r6(i.vol, 1), iv: r6(i.iv, 2), bid_iv: r6(i.bid_iv, 2), ask_iv: r6(i.ask_iv, 2),
+      bid: i.bid, ask: i.ask, bid_qty: i.bid_qty, ask_qty: i.ask_qty, mark: i.mark, mark_usd: r6((i.mark || 0) * idx, 2),
+      delta: g ? r6(g.delta, 4) : null, gamma: g ? g.gamma : null, theta: g ? r6(g.theta, 2) : null, vega: g ? r6(g.vega, 2) : null };
+    rows.set(i.strike, r);
+  }
+  const chain = [...rows.values()].sort((a, b) => a.k - b.k), sum = (s, f) => chain.reduce((t, r) => t + (r[s]?.[f] || 0), 0);
+  const oiC = sum('C', 'oi'), oiP = sum('P', 'oi'), vC = sum('C', 'vol'), vP = sum('P', 'vol'), cC = sum('C', 'coi'), cP = sum('P', 'coi');
+  let maxPain = null, best = Infinity;
+  for (const s of chain) {
+    const pain = chain.reduce((t, r) => t + (s.k > r.k ? (s.k - r.k) * (r.C?.oi || 0) : 0) + (s.k < r.k ? (r.k - s.k) * (r.P?.oi || 0) : 0), 0);
+    if (pain < best) { best = pain; maxPain = s.k; }
+  }
+  const Sx = Fe || idx;
+  for (const r of chain) r.gex = Math.round(((r.C?.gamma || 0) * (r.C?.oi || 0) - (r.P?.gamma || 0) * (r.P?.oi || 0)) * Sx * Sx * 0.01);
+  const atm = chain.length && Sx ? chain.reduce((a, r) => Math.abs(r.k - Sx) < Math.abs(a - Sx) ? r.k : a, chain[0].k) : null;
+  return { chain, forward: Sx, atm, max_pain: maxPain, pcr_oi: oiC ? r6(oiP / oiC, 3) : null, pcr_vol: vC ? r6(vP / vC, 3) : null,
+    pcr_coi: cC > 0 && cP > 0 ? r6(cP / cC, 3) : null, oi_c: oiC, oi_p: oiP, coi_c: cC, coi_p: cP };
+}
+function ivAtDelta(pts, target) {
+  pts = pts.filter(p => p[0] != null && p[1]).sort((a, b) => a[0] - b[0]);
+  const j = pts.findIndex(p => p[0] >= target); if (j <= 0) return null;
+  const [x0, y0] = pts[j - 1], [x1, y1] = pts[j]; return x1 === x0 ? y0 : y0 + (y1 - y0) * (target - x0) / (x1 - x0);
+}
+function buildTerm(st, now) {
+  const idx = st.index || 0, by = new Map();
+  for (const i of st.inst.values()) if (i.exp_ts > now) { if (!by.has(i.exp)) by.set(i.exp, []); by.get(i.exp).push(i); }
+  return expiries(st === O.BTC ? 'BTC' : 'ETH').map(exp => {
+    const calls = [], puts = []; let ts = null;
+    for (const i of by.get(exp) || []) { const [, , g] = enrich(i, idx, now); ts = i.exp_ts; if (g && i.iv) (i.call ? calls : puts).push([g.delta, i.iv]); }
+    const atm = ivAtDelta(calls, 0.5), c25 = ivAtDelta(calls, 0.25), p25 = ivAtDelta(puts, -0.25);
+    return { exp, days: ts ? r6((ts - now) / DAY, 2) : null, atm_iv: r6(atm, 2), rr25: c25 && p25 ? r6(c25 - p25, 2) : null,
+      bf25: c25 && p25 && atm ? r6((c25 + p25) / 2 - atm, 2) : null, c25: r6(c25, 2), p25: r6(p25, 2) };
+  });
+}
+function buildState() {
+  const now = Date.now(), c = sel.cur, st = O[c], f = F[c], ex = expiries(c);
+  const exp = ex.includes(sel.exp) ? sel.exp : ex[0] || null;
+  const oiExp = new Map(); for (const i of st.inst.values()) { const a = oiExp.get(i.exp) || [0, 0]; a[i.call ? 0 : 1] += i.oi || 0; oiExp.set(i.exp, a); }
+  const tb = f.bids.reduce((t, b) => t + b[1], 0), ta = f.asks.reduce((t, a) => t + a[1], 0);
+  return {
+    ts: now, cur: c, exp, tf: sel.tf, expiries: ex, status: STATUS, index: st.index, dvol: st.dvol, dvol_hist: st.dvolHist.slice(-720), coi_since: st.baseSince,
+    options: exp ? buildChain(st, exp, now) : { chain: [] }, term: buildTerm(st, now),
+    oi_by_exp: ex.map(e => ({ exp: e, c: (oiExp.get(e) || [0, 0])[0], p: (oiExp.get(e) || [0, 0])[1] })),
+    flow: st.flow.slice(0, 80), flow_agg: st.agg,
+    fut: { pair: f.inst, last: f.last, mark: f.mark, funding: f.funding, oi: f.oi, vol24: f.vol24, chg24: f.chg24, bucket: BUCKET[c],
+      footprint: f.candles[sel.tf].map(k => { const lv = [...k.lv].map(([p, [b, s]]) => [p, b, s]).sort((a, b) => b[0] - a[0]);
+        return { t: k.t, o: k.o, h: k.h, l: k.l, c: k.c, buy: k.buy, sell: k.sell, delta: k.buy - k.sell, n: k.n, lv }; }),
+      cvd: f.cvdHist.slice(-600), big: f.big.slice(0, 40), last_trade_ts: f.lastTs,
+      book: { bids: f.bids, asks: f.asks, bid_total: tb, ask_total: ta, imbalance: tb + ta ? (tb - ta) / (tb + ta) : null } },
+  };
+}
+function tick() { try { S = buildState(); render(); } catch (e) { console.error(e); } }
+setInterval(tick, 1000);
+
+function seg(id, key, cast = x => x, onChange) {
+  $(id).addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    [...$(id).children].forEach(x => x.classList.toggle('on', x === b));
+    sel[key] = cast(b.dataset.v); if (onChange) onChange(); tick();
+  });
+}
+seg('curSeg', 'cur', String, () => { sel.exp = null; });
+seg('tfSeg', 'tf', Number);
+seg('rangeSeg', 'range', Number);
+$('expSel').onchange = e => { sel.exp = e.target.value; resubscribe().catch(() => { }); tick(); };
+$('themeBtn').onclick = () => { const r = document.documentElement; r.dataset.theme = r.dataset.theme === 'light' ? 'dark' : 'light'; tick(); };
+
+// ---------------------------------------------------------------- formatting
+const nf = (x, d = 0) => x == null || isNaN(x) ? '—' : Number(x).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+const sg = (x, d = 0) => x == null ? '—' : (x > 0 ? '+' : '') + nf(x, d);
+const usd = x => x == null ? '—' : x < 0 ? '−' + usd(-x) : Math.abs(x) >= 1e9 ? '$' + nf(x / 1e9, 2) + 'B' : Math.abs(x) >= 1e6 ? '$' + nf(x / 1e6, 2) + 'M' : Math.abs(x) >= 1e3 ? '$' + nf(x / 1e3, 1) + 'K' : '$' + nf(x, 0);
+const tm = t => new Date(t).toLocaleTimeString([], { hour12: false });
+const cls = x => x > 0 ? 'pos' : x < 0 ? 'neg' : 'mut';
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// ---------------------------------------------------------------- tooltip
+const tip = $('tip');
+function showTip(e, html) { tip.innerHTML = html; tip.style.display = 'block';
+  const x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8), y = Math.min(e.clientY + 14, innerHeight - tip.offsetHeight - 8);
+  tip.style.left = x + 'px'; tip.style.top = y + 'px'; }
+function hideTip() { tip.style.display = 'none'; }
+document.addEventListener('mouseover', e => { const t = e.target.closest('[data-tip]'); if (!t) hideTip(); });
+document.addEventListener('mousemove', e => { const t = e.target.closest('[data-tip]'); if (t) showTip(e, t.dataset.tip); });
+
+// ---------------------------------------------------------------- render
+function render() {
+  if (!S) return;
+  renderHeader(); renderTiles(); renderChain(); renderDvol(); renderTerm();
+  renderOI(); renderSmile(); renderFootprint(); renderCVD(); renderBook(); renderBig();
+  renderFlow(); renderGEX(); renderOIExp();
+}
+
+function renderHeader() {
+  const es = $('expSel'), cur = [...es.options].map(o => o.value).join();
+  if (cur !== S.expiries.join()) es.innerHTML = S.expiries.map(e => `<option>${e}</option>`).join('');
+  es.value = S.exp; sel.exp = S.exp;
+  const now = Date.now(), st = S.status;
+  const d = (ok, label) => `<span><span class="dot ${ok}"></span>${label}</span>`;
+  const fresh = t => t && now - t < 30000 ? 'ok' : 'stale';
+  const ftr = S.fut.last_trade_ts && now - S.fut.last_trade_ts < 120000;
+  $('status').innerHTML =
+    d(st.ws ? 'ok' : 'bad', st.ws ? 'Live' : 'Connecting…') + d(fresh(st.chain), 'Option chain') +
+    d(st.ws ? (ftr ? 'ok' : 'stale') : 'bad', 'Futures trades') + d(fresh(st.book), 'Order book') +
+    `<span class="mono">${tm(S.ts)}</span>`;
+}
+
+function tile(l, v, s = '', c = '') { return `<div class="tile"><div class="l">${l}</div><div class="v ${c}">${v}</div><div class="s">${s}</div></div>`; }
+function renderTiles() {
+  const o = S.options, f = S.fut, t0 = S.term.find(t => t.exp === S.exp) || {};
+  const fa = S.flow_agg, netC = fa.call_buy - fa.call_sell, netP = fa.put_buy - fa.put_sell;
+  const dh = S.dvol_hist, dv0 = dh.length ? dh[0][1] : null;
+  $('tiles').innerHTML =
+    tile(`${S.cur} index (Deribit)`, nf(S.index, 1), `perp ${nf(f.last, 1)} · mark ${nf(f.mark, 1)}`) +
+    tile('DVOL (crypto VIX)', nf(S.dvol, 2), dv0 ? `24h ${sg(S.dvol - dv0, 2)} pts` : '', '') +
+    tile(`ATM IV · ${S.exp || ''}`, nf(t0.atm_iv, 1) + '%', `${nf(t0.days, 1)} days to expiry`) +
+    tile('25Δ risk reversal', sg(t0.rr25, 2), `call ${nf(t0.c25, 1)} / put ${nf(t0.p25, 1)}`, cls(t0.rr25)) +
+    tile('Put/Call ratio (OI)', nf(o.pcr_oi, 2), `Vol PCR ${nf(o.pcr_vol, 2)} · COI PCR ${nf(o.pcr_coi, 2)}`) +
+    tile('Max pain', nf(o.max_pain), o.forward ? `forward ${nf(o.forward, 1)} (${sg((o.max_pain / o.forward - 1) * 100, 2)}%)` : '') +
+    tile('Funding (8h)', f.funding == null ? '—' : sg(f.funding * 100, 4) + '%', `24h ${sg(f.chg24, 2)}%`, cls(-(f.funding || 0))) +
+    tile('Perp open interest', usd(f.oi), `24h volume ${usd(f.vol24)}`) +
+    tile('Call flow net', usd(netC), 'buys − sells today', cls(netC)) +
+    tile('Put flow net', usd(netP), 'buys − sells today', cls(netP));
+}
+
+function renderChain() {
+  const o = S.options; if (!o.chain) return;
+  $('settleCur').textContent = S.cur;
+  $('chainSub').textContent = `${S.cur} · ${S.exp} · forward ${nf(o.forward, 1)} · ATM ${nf(o.atm)}`;
+  $('coiSince').textContent = S.coi_since ? new Date(S.coi_since).toLocaleString([], { hour12: false }) : '—';
+  let rows = o.chain;
+  const ai = rows.findIndex(r => r.k === o.atm);
+  if (sel.range < 999 && ai >= 0) rows = rows.slice(Math.max(0, ai - sel.range), ai + sel.range + 1);
+  const maxOI = Math.max(1, ...rows.flatMap(r => [r.C?.oi || 0, r.P?.oi || 0]));
+  const cCols = ['coi', 'oi', 'vol', 'iv', 'delta', 'gamma', 'theta', 'vega', 'bid_qty', 'bid', 'ask', 'ask_qty'];
+  const hdr = { oi: 'OI', coi: 'COI', vol: 'Vol', iv: 'IV', delta: 'Δ', gamma: 'Γ', theta: 'Θ', vega: 'Vega', bid_qty: 'Bid qty', bid: 'Bid $', ask: 'Ask $', ask_qty: 'Ask qty' };
+  const idx = S.index || 0;
+  const td = (c, inner, itm, tipHtml) => `<td class="${c}${itm ? ' itm' : ''}"${tipHtml ? ` data-tip="${tipHtml}"` : ''}>${inner}</td>`;
+  const cell = (x, c, side, itm) => {
+    if (!x) return td('mut', '—', itm);
+    const v = x[c];
+    switch (c) {
+      case 'oi': return td(`oibar ${side === 'C' ? 'c' : 'p'}`, `<i style="width:${(x.oi / maxOI * 100).toFixed(1)}%"></i><span>${nf(v, 1)}</span>`, itm);
+      case 'coi': return td(cls(v), v == null ? '—' : sg(v, 1), itm);
+      case 'iv': return td('', nf(v, 1), itm, `Mark IV ${nf(v, 2)}%<br>Bid IV ${nf(x.bid_iv, 2)}% · Ask IV ${nf(x.ask_iv, 2)}%`);
+      case 'delta': return td('', nf(v, 2), itm);
+      case 'gamma': return td('', v == null ? '—' : nf(v * 1e5, 2), itm);
+      case 'theta': return td('neg', nf(v, 1), itm);
+      case 'bid': case 'ask': return td('', v ? nf(v * idx, v * idx < 100 ? 2 : 0) : '—', itm, `${nf(v, 4)} ${S.cur} · mark $${nf(x.mark_usd, 2)}`);
+      default: return td('', nf(v, 1), itm);
+    }
+  };
+  const fwd = o.forward;
+  let h = `<thead><tr>${cCols.map(c => `<th class="grp-c">${hdr[c]}</th>`).join('')}<th class="k">Strike</th>${cCols.slice().reverse().map(c => `<th class="grp-p">${hdr[c]}</th>`).join('')}</tr></thead><tbody>`;
+  for (const r of rows) {
+    const itmC = fwd && r.k < fwd, itmP = fwd && r.k > fwd;
+    h += `<tr class="${r.k === o.atm ? 'atm' : ''}">${cCols.map(c => cell(r.C, c, 'C', itmC)).join('')}<td class="k">${nf(r.k)}</td>${cCols.slice().reverse().map(c => cell(r.P, c, 'P', itmP)).join('')}</tr>`;
+  }
+  $('chain').innerHTML = h + '</tbody>';
+}
+// ---------------------------------------------------------------- tiny SVG chart helpers
+function box(svg, m = { t: 10, r: 10, b: 22, l: 46 }) {
+  const el = $(svg), w = el.clientWidth || 400, h = el.clientHeight || +el.getAttribute('height');
+  return { el, w, h, m, iw: w - m.l - m.r, ih: h - m.t - m.b };
+}
+const scale = (d0, d1, r0, r1) => v => d1 === d0 ? (r0 + r1) / 2 : r0 + (v - d0) / (d1 - d0) * (r1 - r0);
+function ticks(lo, hi, n = 4) {
+  if (!(hi > lo)) return [lo];
+  const step = Math.pow(10, Math.floor(Math.log10((hi - lo) / n))), err = (hi - lo) / n / step;
+  const s = step * (err >= 7.5 ? 10 : err >= 3.5 ? 5 : err >= 1.5 ? 2 : 1);
+  const out = []; for (let v = Math.ceil(lo / s) * s; v <= hi + 1e-9; v += s) out.push(+v.toFixed(10)); return out;
+}
+function yAxis(b, y, lo, hi, fmt = v => nf(v)) {
+  return ticks(lo, hi).map(v => `<line x1="${b.m.l}" x2="${b.w - b.m.r}" y1="${y(v)}" y2="${y(v)}" stroke="${css('--line')}"/><text x="${b.m.l - 4}" y="${y(v) + 3}" text-anchor="end">${fmt(v)}</text>`).join('');
+}
+function linePath(pts, x, y) { return pts.filter(p => p[1] != null).map((p, i) => `${i ? 'L' : 'M'}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(''); }
+function crosshair(b, pts, x, fmtTip) {
+  // returns an overlay rect; nearest point by x
+  b.el.onmousemove = e => {
+    const r = b.el.getBoundingClientRect(), mx = e.clientX - r.left;
+    if (mx < b.m.l || mx > b.w - b.m.r || !pts.length) { hideTip(); b.el.querySelector('.xh')?.setAttribute('opacity', 0); return; }
+    let best = pts[0]; for (const p of pts) if (Math.abs(x(p[0]) - mx) < Math.abs(x(best[0]) - mx)) best = p;
+    const xh = b.el.querySelector('.xh'); if (xh) { xh.setAttribute('x1', x(best[0])); xh.setAttribute('x2', x(best[0])); xh.setAttribute('opacity', 1); }
+    showTip(e, fmtTip(best));
+  };
+  b.el.onmouseleave = () => { hideTip(); b.el.querySelector('.xh')?.setAttribute('opacity', 0); };
+  return `<line class="xh" y1="${b.m.t}" y2="${b.h - b.m.b}" stroke="${css('--text-muted')}" stroke-dasharray="3 3" opacity="0"/>`;
+}
+
+function renderDvol() {
+  const b = box('dvolChart'), pts = S.dvol_hist; if (!pts.length) { b.el.innerHTML = ''; return; }
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const lo = Math.min(...ys) - 0.5, hi = Math.max(...ys) + 0.5;
+  const x = scale(xs[0], xs[xs.length - 1], b.m.l, b.w - b.m.r), y = scale(lo, hi, b.h - b.m.b, b.m.t);
+  const xt = [0, .5, 1].map(f => xs[0] + f * (xs[xs.length - 1] - xs[0]));
+  const last = pts[pts.length - 1];
+  b.el.innerHTML = yAxis(b, y, lo, hi, v => nf(v, 1)) +
+    xt.map(t => `<text x="${x(t)}" y="${b.h - 6}" text-anchor="middle">${new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}</text>`).join('') +
+    `<path d="${linePath(pts, x, y)}" fill="none" stroke="${css('--call')}" stroke-width="2"/>` +
+    `<circle cx="${x(last[0])}" cy="${y(last[1])}" r="4" fill="${css('--call')}" stroke="${css('--surface-1')}" stroke-width="2"/>` +
+    crosshair(b, pts, x, p => `${new Date(p[0]).toLocaleString([], { hour12: false })}<br><b>DVOL ${nf(p[1], 2)}</b>`);
+}
+
+function renderTerm() {
+  const b = box('termChart', { t: 10, r: 10, b: 30, l: 40 }), T = S.term.filter(t => t.atm_iv != null);
+  if (!T.length) { b.el.innerHTML = ''; return; }
+  const n = T.length, x = i => b.m.l + (i + 0.5) * b.iw / n;
+  const vals = T.flatMap(t => [t.atm_iv, t.rr25].filter(v => v != null));
+  const lo = Math.min(0, ...vals) - 1, hi = Math.max(...vals) + 2, y = scale(lo, hi, b.h - b.m.b, b.m.t);
+  const every = Math.ceil(n / 8);
+  let s = yAxis(b, y, lo, hi) + `<line x1="${b.m.l}" x2="${b.w - b.m.r}" y1="${y(0)}" y2="${y(0)}" stroke="${css('--text-muted')}"/>`;
+  const bw = Math.max(3, Math.min(14, b.iw / n * 0.5));
+  T.forEach((t, i) => {
+    if (t.rr25 != null) {
+      const y0 = y(0), y1 = y(t.rr25);
+      s += `<rect x="${x(i) - bw / 2}" y="${Math.min(y0, y1)}" width="${bw}" height="${Math.max(1, Math.abs(y1 - y0))}" rx="2" fill="${css('--put')}"/>`;
+    }
+    if (i % every === 0) s += `<text x="${x(i)}" y="${b.h - 16}" text-anchor="middle">${t.exp}</text><text x="${x(i)}" y="${b.h - 5}" text-anchor="middle">${nf(t.days, 0)}d</text>`;
+  });
+  s += `<path d="${linePath(T.map((t, i) => [i, t.atm_iv]), x, y)}" fill="none" stroke="${css('--call')}" stroke-width="2"/>`;
+  s += T.map((t, i) => `<circle cx="${x(i)}" cy="${y(t.atm_iv)}" r="${t.exp === S.exp ? 5 : 3}" fill="${css('--call')}" stroke="${css('--surface-1')}" stroke-width="2"/>`).join('');
+  s += T.map((t, i) => `<rect x="${x(i) - b.iw / n / 2}" y="${b.m.t}" width="${b.iw / n}" height="${b.ih}" fill="transparent" data-tip="<b>${t.exp}</b> · ${nf(t.days, 1)} days<br>ATM IV ${nf(t.atm_iv, 2)}%<br>25Δ RR ${sg(t.rr25, 2)} · 25Δ fly ${sg(t.bf25, 2)}<br>25Δ call IV ${nf(t.c25, 2)} · put IV ${nf(t.p25, 2)}"/>`).join('');
+  b.el.innerHTML = s;
+}
+
+function visibleChain() {
+  const o = S.options; let rows = o.chain || [];
+  const ai = rows.findIndex(r => r.k === o.atm);
+  if (sel.range < 999 && ai >= 0) rows = rows.slice(Math.max(0, ai - sel.range), ai + sel.range + 1);
+  return rows;
+}
+
+function renderOI() {
+  const b = box('oiChart', { t: 10, r: 10, b: 24, l: 50 }), rows = visibleChain(); if (!rows.length) { b.el.innerHTML = ''; return; }
+  $('oiSub').textContent = `${S.exp} · call OI ${nf(S.options.oi_c, 0)} · put OI ${nf(S.options.oi_p, 0)} · COI ${sg(S.options.coi_c, 0)} / ${sg(S.options.coi_p, 0)}`;
+  const vals = rows.flatMap(r => [r.C?.oi || 0, r.P?.oi || 0, r.C?.coi || 0, r.P?.coi || 0]);
+  const lo = Math.min(0, ...vals), hi = Math.max(1, ...vals), y = scale(lo, hi, b.h - b.m.b, b.m.t);
+  const n = rows.length, slot = b.iw / n, bw = Math.max(1.5, slot / 2 - 2), x = i => b.m.l + i * slot + slot / 2;
+  let s = yAxis(b, y, lo, hi);
+  const every = Math.ceil(n / 10);
+  rows.forEach((r, i) => {
+    const bar = (v, dx, color, outline) => {
+      if (!v) return '';
+      const y0 = y(0), y1 = y(v);
+      return `<rect x="${x(i) + dx}" y="${Math.min(y0, y1)}" width="${bw}" height="${Math.max(1, Math.abs(y1 - y0))}" rx="2" ${outline ? `fill="none" stroke="${color}" stroke-width="1.5"` : `fill="${color}" opacity=".85"`}/>`;
+    };
+    s += bar(r.C?.oi, -bw - 1, css('--call')) + bar(r.P?.oi, 1, css('--put'));
+    s += bar(r.C?.coi, -bw - 1, css('--call'), true) + bar(r.P?.coi, 1, css('--put'), true);
+    if (i % every === 0) s += `<text x="${x(i)}" y="${b.h - 8}" text-anchor="middle">${nf(r.k)}</text>`;
+    s += `<rect x="${x(i) - slot / 2}" y="${b.m.t}" width="${slot}" height="${b.ih}" fill="transparent" data-tip="<b>Strike ${nf(r.k)}</b><br>Call OI ${nf(r.C?.oi, 1)} (COI ${sg(r.C?.coi, 1)})<br>Put OI ${nf(r.P?.oi, 1)} (COI ${sg(r.P?.coi, 1)})"/>`;
+  });
+  s += `<line x1="${b.m.l}" x2="${b.w - b.m.r}" y1="${y(0)}" y2="${y(0)}" stroke="${css('--text-muted')}"/>`;
+  const ai = rows.findIndex(r => r.k === S.options.atm);
+  if (ai >= 0) s += `<line x1="${x(ai)}" x2="${x(ai)}" y1="${b.m.t}" y2="${b.h - b.m.b}" stroke="${css('--warning')}" stroke-dasharray="4 3"/><text x="${x(ai) + 4}" y="${b.m.t + 10}">ATM</text>`;
+  b.el.innerHTML = s;
+}
+
+function renderSmile() {
+  const b = box('smileChart', { t: 10, r: 10, b: 24, l: 40 }), f = S.options.forward;
+  // calls and puts share one mark IV per strike; use the out-of-the-money side (the liquid one)
+  const pts = visibleChain().map(r => { const o = f && r.k < f ? r.P : r.C; return o && o.iv ? [r.k, o.iv, o.bid_iv || null, o.ask_iv || null, f && r.k < f ? 'Put' : 'Call'] : null; }).filter(Boolean);
+  if (!pts.length) { b.el.innerHTML = ''; return; }
+  $('smileSub').textContent = S.exp;
+  const ks = pts.map(p => p[0]), ivs = pts.flatMap(p => [p[1], p[2], p[3]]).filter(v => v);
+  const x = scale(Math.min(...ks), Math.max(...ks), b.m.l, b.w - b.m.r);
+  const lo = Math.min(...ivs) - 1, hi = Math.max(...ivs) + 1, y = scale(lo, hi, b.h - b.m.b, b.m.t);
+  let s = yAxis(b, y, lo, hi, v => nf(v, 0) + '%');
+  s += ticks(Math.min(...ks), Math.max(...ks), 6).map(k => `<text x="${x(k)}" y="${b.h - 8}" text-anchor="middle">${nf(k)}</text>`).join('');
+  const band = pts.filter(p => p[2] && p[3]);
+  if (band.length > 1) s += `<path d="${linePath(band.map(p => [p[0], p[3]]), x, y)}L${band.slice().reverse().map(p => `${x(p[0]).toFixed(1)},${y(p[2]).toFixed(1)}`).join('L')}Z" fill="${css('--call')}" opacity=".18"/>`;
+  if (f) s += `<line x1="${x(f)}" x2="${x(f)}" y1="${b.m.t}" y2="${b.h - b.m.b}" stroke="${css('--warning')}" stroke-dasharray="4 3"/>`;
+  s += `<path d="${linePath(pts, x, y)}" fill="none" stroke="${css('--call')}" stroke-width="2"/>`;
+  s += crosshair(b, pts, x, p => `<b>Strike ${nf(p[0])}</b> (${p[4]})<br>Mark IV ${nf(p[1], 2)}%<br>Bid IV ${nf(p[2], 2)}% · Ask IV ${nf(p[3], 2)}%`);
+  b.el.innerHTML = s;
+}
+
+// ---------------------------------------------------------------- footprint (canvas)
+let fpLayout = null;
+function renderFootprint() {
+  const f = S.fut, C = f.footprint, cv = $('fp');
+  $('fpSub').textContent = `${f.pair} · ${({ 60: '1m', 300: '5m', 900: '15m' })[S.tf]} candles · row = $${f.bucket}`;
+  const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== W * dpr || cv.height !== H * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  if (!C.length) { g.fillStyle = css('--text-secondary'); g.fillText('Waiting for trades…', 20, 30); return; }
+  const colW = 92, axisW = 64, deltaH = 34, top = 6, n = Math.max(1, Math.min(C.length, Math.floor((W - axisW) / colW)));
+  const cs = C.slice(-n), bucket = f.bucket;
+  let hi = Math.max(...cs.map(c => c.h)), lo = Math.min(...cs.map(c => c.l));
+  hi = Math.ceil(hi / bucket) * bucket + bucket; lo = Math.floor(lo / bucket) * bucket;
+  const plotH = H - deltaH - top - 14, minRows = Math.floor(plotH / 16);
+  let rows = Math.round((hi - lo) / bucket);
+  if (rows < minRows) { const pad = Math.ceil((minRows - rows) / 2) * bucket; hi += pad; lo -= pad; rows = Math.round((hi - lo) / bucket); }
+  let step = bucket; while (rows > plotH / 12) { step *= 2; rows = Math.ceil((hi - lo) / step); }
+  const rowH = plotH / rows, yOf = p => top + (hi - p) / (hi - lo) * plotH;
+  g.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace'; g.textBaseline = 'middle';
+  // price axis
+  g.fillStyle = css('--text-secondary'); g.textAlign = 'right';
+  const lblEvery = Math.max(1, Math.ceil(14 / rowH));
+  for (let i = 0; i <= rows; i += lblEvery) { const p = hi - i * step; g.fillText(nf(p, bucket < 1 ? 2 : 0), W - 4, yOf(p)); }
+  const maxV = Math.max(1e-9, ...cs.flatMap(c => c.lv.map(l => Math.max(l[1], l[2]))));
+  const buy = css('--buy'), sell = css('--sell'), txt = css('--text-primary'), mut = css('--text-muted');
+  const maxD = Math.max(1e-9, ...cs.map(c => Math.abs(c.delta)));
+  fpLayout = { cs, colW, axisW, W, step, hi, lo, plotH, top, yOf, H, deltaH };
+  cs.forEach((c, ci) => {
+    const x0 = ci * colW + 2, mid = x0 + colW / 2 - 2;
+    // merge levels into display rows
+    const agg = new Map();
+    for (const [p, b, s] of c.lv) { const k = Math.floor(p / step) * step; const a = agg.get(k) || [0, 0]; a[0] += b; a[1] += s; agg.set(k, a); }
+    let pocK = null, pocV = -1; for (const [k, a] of agg) if (a[0] + a[1] > pocV) { pocV = a[0] + a[1]; pocK = k; }
+    // candle wick + body
+    g.strokeStyle = mut; g.lineWidth = 1; g.beginPath(); g.moveTo(x0 + 3, yOf(c.h)); g.lineTo(x0 + 3, yOf(c.l)); g.stroke();
+    g.fillStyle = c.c >= c.o ? buy : sell; const yb = Math.min(yOf(c.o), yOf(c.c)); g.fillRect(x0 + 1, yb, 4, Math.max(1, Math.abs(yOf(c.o) - yOf(c.c))));
+    for (const [k, [b, s]] of agg) {
+      const y = yOf(k + step), h = Math.max(1, rowH - 1);
+      const sw = (s / maxV) * (colW / 2 - 8), bw = (b / maxV) * (colW / 2 - 8);
+      g.globalAlpha = 0.35 + 0.65 * Math.min(1, s / maxV); g.fillStyle = sell; g.fillRect(mid - sw, y, sw, h);
+      g.globalAlpha = 0.35 + 0.65 * Math.min(1, b / maxV); g.fillStyle = buy; g.fillRect(mid + 1, y, bw, h);
+      g.globalAlpha = 1;
+      if (k === pocK) { g.strokeStyle = txt; g.lineWidth = 1; g.strokeRect(x0 + 8, y + 0.5, colW - 12, h - 1); }
+      if (rowH >= 10) {
+        g.fillStyle = txt; g.textAlign = 'right'; g.fillText(fmtQ(s), mid - 2, y + h / 2);
+        g.textAlign = 'left'; g.fillText(fmtQ(b), mid + 3, y + h / 2);
+      }
+    }
+    // delta bar
+    const dy = H - deltaH / 2 - 8, dw = (Math.abs(c.delta) / maxD) * (colW / 2 - 6);
+    g.fillStyle = c.delta >= 0 ? buy : sell; g.fillRect(c.delta >= 0 ? mid : mid - dw, dy - 5, dw, 10);
+    g.fillStyle = css('--text-secondary'); g.textAlign = 'center';
+    g.fillText(sg(c.delta, 2), mid, dy + 12);
+    g.fillText(new Date(c.t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }), mid, dy - 12);
+  });
+  const lp = f.last; if (lp) { g.strokeStyle = css('--warning'); g.setLineDash([4, 3]); g.beginPath(); g.moveTo(0, yOf(lp)); g.lineTo(W - axisW, yOf(lp)); g.stroke(); g.setLineDash([]); }
+}
+function fmtQ(q) { return q === 0 ? '' : q >= 100 ? nf(q, 0) : q >= 10 ? nf(q, 1) : nf(q, 2); }
+$('fp').addEventListener('mousemove', e => {
+  if (!fpLayout) return; const L = fpLayout, r = e.target.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  const ci = Math.floor(mx / L.colW), c = L.cs[ci]; if (!c) return hideTip();
+  const p = L.hi - (my - L.top) / L.plotH * (L.hi - L.lo), k = Math.floor(p / L.step) * L.step;
+  let b = 0, s = 0; for (const [lp, lb, ls] of c.lv) if (Math.floor(lp / L.step) * L.step === k) { b += lb; s += ls; }
+  showTip(e, `<b>${new Date(c.t * 1000).toLocaleTimeString([], { hour12: false })}</b> · O ${nf(c.o, 1)} H ${nf(c.h, 1)} L ${nf(c.l, 1)} C ${nf(c.c, 1)}<br>` +
+    `Candle: buy ${nf(c.buy, 3)} · sell ${nf(c.sell, 3)} · delta <b>${sg(c.delta, 3)}</b> · ${c.n} trades<br>` +
+    (my < L.top + L.plotH ? `Price ${nf(k, 1)}–${nf(k + L.step, 1)}: sell ${nf(s, 3)} × buy ${nf(b, 3)}` : ''));
+});
+$('fp').addEventListener('mouseleave', hideTip);
+
+function renderCVD() {
+  const b = box('cvdChart', { t: 8, r: 10, b: 20, l: 56 }), pts = S.fut.cvd; if (pts.length < 2) { b.el.innerHTML = ''; return; }
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const lo = Math.min(0, ...ys), hi = Math.max(0, ...ys), x = scale(xs[0], xs[xs.length - 1], b.m.l, b.w - b.m.r), y = scale(lo, hi, b.h - b.m.b, b.m.t);
+  const last = ys[ys.length - 1];
+  b.el.innerHTML = yAxis(b, y, lo, hi, v => nf(v, Math.abs(hi - lo) < 10 ? 1 : 0)) +
+    `<line x1="${b.m.l}" x2="${b.w - b.m.r}" y1="${y(0)}" y2="${y(0)}" stroke="${css('--text-muted')}"/>` +
+    [0, .5, 1].map(f => { const t = xs[0] + f * (xs[xs.length - 1] - xs[0]); return `<text x="${x(t)}" y="${b.h - 4}" text-anchor="middle">${tm(t * 1000)}</text>`; }).join('') +
+    `<path d="${linePath(pts, x, y)}" fill="none" stroke="${css(last >= 0 ? '--buy' : '--sell')}" stroke-width="2"/>` +
+    crosshair(b, pts, x, p => `${tm(p[0] * 1000)}<br>CVD <b>${sg(p[1], 3)}</b> ${S.cur}`);
+}
+
+function renderBook() {
+  const bk = S.fut.book, n = 15;
+  const asks = bk.asks.slice(0, n).reverse(), bids = bk.bids.slice(0, n);
+  const mx = Math.max(1e-9, ...asks.map(a => a[1]), ...bids.map(b => b[1]));
+  $('bookSub').textContent = `${S.fut.pair} · top 20 levels`;
+  const imb = bk.imbalance;
+  $('bookImb').innerHTML = `<div class="legend"><span>Bid qty <b class="pos">${nf(bk.bid_total, 3)}</b></span><span>Ask qty <b class="neg">${nf(bk.ask_total, 3)}</b></span><span>Imbalance <b class="${cls(imb)}">${imb == null ? '—' : sg(imb * 100, 1) + '%'}</b></span></div>` +
+    `<div class="flowbar"><div style="flex:${bk.bid_total || 0};background:var(--buy)"></div><div style="flex:${bk.ask_total || 0};background:var(--sell)"></div></div>`;
+  const row = (p, q, col) => `<div class="brow"><i style="width:${(q / mx * 100).toFixed(1)}%;background:${col}"></i><span class="${col.includes('sell') ? 'neg' : 'pos'}">${nf(p, S.fut.bucket < 1 ? 2 : 1)}</span><span>${nf(q, 3)}</span></div>`;
+  const spread = bk.asks.length && bk.bids.length ? bk.asks[0][0] - bk.bids[0][0] : null;
+  $('book').innerHTML = asks.map(a => row(a[0], a[1], 'var(--sell)')).join('') +
+    `<div class="brow" style="color:var(--text-secondary)"><span>last ${nf(S.fut.last, 1)}</span><span>spread ${nf(spread, 2)}</span></div>` +
+    bids.map(b => row(b[0], b[1], 'var(--buy)')).join('');
+}
+
+function renderBig() {
+  const B = S.fut.big;
+  $('bigSub').textContent = `≥ ${usd(S.cur === 'BTC' ? 50000 : 25000)}`;
+  $('bigTape').innerHTML = `<thead><tr><th>Time</th><th>Side</th><th>Price</th><th>Qty</th><th>Value</th></tr></thead><tbody>` +
+    (B.length ? B.map(t => `<tr><td>${tm(t.t)}</td><td class="${t.side === 'BUY' ? 'pos' : 'neg'}">${t.side === 'BUY' ? '▲ BUY' : '▼ SELL'}</td><td>${nf(t.p, 1)}</td><td>${nf(t.q, 3)}</td><td>${usd(t.usd)}</td></tr>`).join('')
+      : `<tr><td colspan="5" class="mut">No big trades yet</td></tr>`) + '</tbody>';
+}
+
+function renderFlow() {
+  const a = S.flow_agg, tot = a.call_buy + a.call_sell + a.put_buy + a.put_sell || 1;
+  const seg = (v, col, lbl) => `<div style="flex:${v};background:${col}" data-tip="${lbl}: ${usd(v)} (${nf(v / tot * 100, 1)}%)"></div>`;
+  $('flowAgg').innerHTML =
+    `<div class="legend"><span><span class="sw" style="background:var(--call)"></span>Call buys ${usd(a.call_buy)}</span><span><span class="sw" style="background:var(--call);opacity:.45"></span>Call sells ${usd(a.call_sell)}</span>` +
+    `<span><span class="sw" style="background:var(--put)"></span>Put buys ${usd(a.put_buy)}</span><span><span class="sw" style="background:var(--put);opacity:.45"></span>Put sells ${usd(a.put_sell)}</span></div>` +
+    `<div class="flowbar">${seg(a.call_buy, 'var(--call)', 'Call buys')}${seg(a.call_sell, 'color-mix(in srgb, var(--call) 45%, var(--surface-1))', 'Call sells')}${seg(a.put_buy, 'var(--put)', 'Put buys')}${seg(a.put_sell, 'color-mix(in srgb, var(--put) 45%, var(--surface-1))', 'Put sells')}</div>`;
+  const F = S.flow;
+  $('flowTape').innerHTML = `<thead><tr><th>Time</th><th>Instrument</th><th>Side</th><th>Qty</th><th>Price</th><th>IV</th><th>Premium</th></tr></thead><tbody>` +
+    (F.length ? F.map(t => `<tr style="${t.big ? 'font-weight:600' : ''}"><td>${tm(t.t)}</td><td style="color:var(${t.cp === 'C' ? '--call' : '--put'})">${esc(t.inst)}${t.block ? '<span class="blk">BLOCK</span>' : ''}</td>` +
+      `<td class="${t.side === 'BUY' ? 'pos' : 'neg'}">${t.side === 'BUY' ? '▲ BUY' : '▼ SELL'}</td><td>${nf(t.qty, 1)}</td><td>${nf(t.px, 4)}</td><td>${nf(t.iv, 1)}</td><td>${usd(t.usd)}</td></tr>`).join('')
+      : `<tr><td colspan="7" class="mut">Waiting for option trades…</td></tr>`) + '</tbody>';
+}
+
+function renderGEX() {
+  const b = box('gexChart', { t: 10, r: 10, b: 24, l: 56 }), rows = visibleChain(); if (!rows.length) { b.el.innerHTML = ''; return; }
+  const vals = rows.map(r => r.gex || 0), lo = Math.min(0, ...vals), hi = Math.max(0, ...vals, 1);
+  const y = scale(lo, hi, b.h - b.m.b, b.m.t), n = rows.length, slot = b.iw / n, bw = Math.max(2, slot - 3), x = i => b.m.l + i * slot + slot / 2;
+  const every = Math.ceil(n / 10);
+  let s = yAxis(b, y, lo, hi, v => usd(v));
+  rows.forEach((r, i) => {
+    const v = r.gex || 0, y0 = y(0), y1 = y(v);
+    s += `<rect x="${x(i) - bw / 2}" y="${Math.min(y0, y1)}" width="${bw}" height="${Math.max(1, Math.abs(y1 - y0))}" rx="2" fill="${css(v >= 0 ? '--buy' : '--sell')}"/>`;
+    if (i % every === 0) s += `<text x="${x(i)}" y="${b.h - 8}" text-anchor="middle">${nf(r.k)}</text>`;
+    s += `<rect x="${x(i) - slot / 2}" y="${b.m.t}" width="${slot}" height="${b.ih}" fill="transparent" data-tip="<b>Strike ${nf(r.k)}</b><br>GEX ${usd(v)} per 1% move"/>`;
+  });
+  s += `<line x1="${b.m.l}" x2="${b.w - b.m.r}" y1="${y(0)}" y2="${y(0)}" stroke="${css('--text-muted')}"/>`;
+  b.el.innerHTML = s;
+}
+
+function renderOIExp() {
+  const b = box('oiExpChart', { t: 8, r: 10, b: 22, l: 50 }), E = S.oi_by_exp; if (!E.length) { b.el.innerHTML = ''; return; }
+  const hi = Math.max(1, ...E.map(e => Math.max(e.c, e.p))), y = scale(0, hi, b.h - b.m.b, b.m.t);
+  const n = E.length, slot = b.iw / n, bw = Math.max(1.5, slot / 2 - 2), x = i => b.m.l + i * slot + slot / 2, every = Math.ceil(n / 8);
+  let s = yAxis(b, y, 0, hi);
+  E.forEach((e, i) => {
+    s += `<rect x="${x(i) - bw - 1}" y="${y(e.c)}" width="${bw}" height="${Math.max(1, y(0) - y(e.c))}" rx="2" fill="${css('--call')}"/>`;
+    s += `<rect x="${x(i) + 1}" y="${y(e.p)}" width="${bw}" height="${Math.max(1, y(0) - y(e.p))}" rx="2" fill="${css('--put')}"/>`;
+    if (i % every === 0) s += `<text x="${x(i)}" y="${b.h - 6}" text-anchor="middle">${e.exp}</text>`;
+    s += `<rect x="${x(i) - slot / 2}" y="${b.m.t}" width="${slot}" height="${b.ih}" fill="transparent" data-tip="<b>${e.exp}</b><br>Call OI ${nf(e.c, 1)}<br>Put OI ${nf(e.p, 1)}<br>PCR ${nf(e.c ? e.p / e.c : null, 2)}"/>`;
+  });
+  b.el.innerHTML = s;
+}
+
+addEventListener('resize', () => S && render());
+connect();
+</script>
+</body>
+</html>
