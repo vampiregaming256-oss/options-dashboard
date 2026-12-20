@@ -101,7 +101,7 @@ details summary { cursor: pointer; color: var(--text-secondary); }
 .pill { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: var(--surface-1); color: var(--text-secondary); border: 1px solid var(--line); }
 .plan { margin: 8px 0; } .plan td { text-align: left; white-space: normal; padding: 4px 6px; } .plan td:first-child { color: var(--text-secondary); width: 110px; }
 .adv { margin: 8px 0; padding-left: 18px; } .adv li { margin: 3px 0; } .adv li.neg { font-weight: 700; font-size: 15px; }
-.meters { display: grid; gap: 8px; margin: 10px 0; } .meter { display: grid; grid-template-columns: 80px 1fr 44px; gap: 8px; align-items: center; }
+.meters { display: grid; gap: 8px; margin: 10px 0; } .meter { display: grid; grid-template-columns: 40px 1fr 40px 64px; gap: 8px; align-items: center; } .sm { font-size: 10px; }
 .meter .bar { position: relative; height: 10px; background: var(--surface-1); border-radius: 5px; } .meter .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; }
 .meter .bar b { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--warning); }
 .lad { position: relative; height: 46px; margin: 10px 8px 4px; border-top: 2px solid var(--line); }
@@ -144,6 +144,19 @@ details summary { cursor: pointer; color: var(--text-secondary); }
       <div id="trCheck"></div>
     </div>
     <details class="sets"><summary>Engine settings</summary><div id="trSettings" class="setgrid"></div></details>
+    <details class="sets"><summary>Why these rules (backtest, 30 days BTC + ETH)</summary>
+      <p class="note" style="font-size:12px">v1 lost on every signal. A 30-day simulation of option buying (Black-76 pricing on Deribit DVOL, real bid–ask costs, time decay, 1-minute bars) showed where the losses came from:</p>
+      <table class="plan"><thead><tr><th>Rule set</th><th>Trades</th><th>Win %</th><th>Avg per trade</th></tr></thead><tbody>
+        <tr><td>v1 as it ran (8% spreads, 45-min time stop)</td><td>1268</td><td>17%</td><td class="neg">−0.43R</td></tr>
+        <tr><td>v1 rules with ≤ 3% spreads</td><td>1255</td><td>33%</td><td class="neg">−0.14R</td></tr>
+        <tr><td>+ 4–5 h holding instead of 45 min</td><td>464</td><td>44%</td><td class="neg">−0.09R</td></tr>
+        <tr><td>Trades against the 1-hour trend</td><td>243</td><td>42%</td><td class="neg">−0.14R</td></tr>
+        <tr><td>Trades when realized vol &lt; 0.7× implied</td><td>76</td><td>37%</td><td class="neg">−0.21R</td></tr>
+        <tr><td>With 1-hour trend and realized ≥ implied</td><td>135</td><td>48%</td><td>+0.04R</td></tr>
+        <tr><td>Moving the stop to breakeven at +0.5R</td><td>195</td><td>66%</td><td class="neg">−0.07R</td></tr>
+      </tbody></table>
+      <p class="note" style="font-size:12px">So v2 adds hard gates (1-hour and 15-min trend, realized vs implied vol, spread ≤ 3%, costs vs expected move), holds for hours, doesn't move the stop to breakeven early, and pauses after losing streaks. The best price-only rules came out near break-even, inside the ±0.09R margin of error, so they are <b>not a proven profit</b>. The order-flow confirmations (CVD, book, options flow, skew) can't be backtested and must prove themselves in paper trading before you use real money.</p>
+    </details>
     <div class="note">Rule-based decision support, not a guarantee and not financial advice. Start with paper trades and go live only once the review shows a positive expectancy over at least 20–30 trades. Signals, trades and the journal run only while this page is open, and are saved in this browser only.</div>
   </section>
 
@@ -210,9 +223,11 @@ details summary { cursor: pointer; color: var(--text-secondary); }
 <section class="card" id="review" style="margin:0 12px 12px">
   <h2>Trade journal &amp; review <small>the checklist re-weights itself from these results</small></h2>
   <div class="tiles" id="rvTiles"></div>
+  <h2 style="margin-top:12px">Loss autopsy</h2>
+  <div id="rvAutopsy"></div>
   <div class="trgrid" style="margin-top:10px">
-    <div><h2>Checklist performance</h2><div class="tape" style="max-height:none"><table id="rvItems"></table></div></div>
-    <div><h2>What works</h2><div id="rvBuckets"></div></div>
+    <div><h2>Confirmation performance (v2 trades)</h2><div class="tape" style="max-height:none"><table id="rvItems"></table></div></div>
+    <div><h2>Exits and tuning</h2><div id="rvBuckets"></div></div>
   </div>
   <h2 style="margin-top:12px">Trade log</h2>
   <div class="tape"><table id="rvLog"></table></div>
@@ -311,7 +326,7 @@ function addOptionTrades(c, trades) {
     const prem = t.price * t.amount * (t.index_price || st.index || 0), side = t.direction === 'buy' ? 'buy' : 'sell';
     st.agg[`${p.call ? 'call' : 'put'}_${side}`] += prem;
     st.flow.unshift({ t: t.timestamp, inst: t.instrument_name, cp: p.call ? 'C' : 'P', side: side.toUpperCase(), qty: t.amount, px: t.price, iv: t.iv, usd: prem, block: !!t.block_trade_id, big: prem >= OPT_BIG_USD });
-    st.win.push({ t: t.timestamp, cp: p.call ? 'C' : 'P', side: side.toUpperCase(), usd: prem });
+    st.win.push({ t: t.timestamp, cp: p.call ? 'C' : 'P', side: side.toUpperCase(), usd: prem, exp_ts: p.ts, block: !!t.block_trade_id });
   }
   st.flow.sort((a, b) => b.t - a.t); if (st.flow.length > 300) st.flow.length = 300;
   const cut = Date.now() - 3 * 3600000; if (st.win.length > 5000 || (st.win[0] && st.win[0].t < cut)) st.win = st.win.filter(x => x.t >= cut);
