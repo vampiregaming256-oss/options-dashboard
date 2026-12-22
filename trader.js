@@ -10,7 +10,10 @@
   const VER = 2;
   const DEF = { v: VER, threshold: 70, minConf: 7, oppMax: 40, minDte: 3, maxDte: 9, delta: 0.45, maxSpread: 3, maxTheta: 20, rvIv: 0.9,
     slAtr: 2, maxLossPct: 35, t1Atr: 2.5, t2Atr: 5, trailPct: 15, timeStop: 300, cooldown: 30, hold: 30,
-    lossStreak: 2, pauseMin: 120, maxDailyLosses: 3, autoPaper: true, adaptive: true, autoTune: true, minTrades: 10, qty: 1 };
+    lossStreak: 2, pauseMin: 120, maxDailyLosses: 3, autoPaper: true, adaptive: true, autoTune: true, minTrades: 10, qty: 1,
+    // scalp mode (from the 1-minute scalping backtest)
+    mode: 'swing', sCoins: ['BTC'], sBurst: 1.8, sVol: 2, sCost: 1.0, sSl: 3, sTp: 6, sHalf: false, sTp1: 3, sTrail: 0, sHold: 30,
+    sDelta: 0.55, sMinDte: 0.3, sMaxDte: 4, sConf: 50, sMinConf: 2, sMaxDay: 6, sCool: 3 };
   const LBL = {
     threshold: ['Confirmation score needed (%)', 50, 95, 1], minConf: ['Min confirmations with data', 4, 10, 1], oppMax: ['Opposite side must be below (%)', 10, 70, 5],
     minDte: ['Min days to expiry', 0.5, 30, 0.5], maxDte: ['Max days to expiry', 1, 60, 1], delta: ['Target delta', 0.25, 0.7, 0.05],
@@ -20,7 +23,14 @@
     trailPct: ['Trailing stop after T1, % below peak', 5, 50, 1], timeStop: ['Time stop, minutes without T1', 30, 720, 15],
     cooldown: ['Cooldown after a trade, minutes', 0, 240, 5], hold: ['Setup must hold, seconds', 0, 300, 5],
     lossStreak: ['Pause after this many losses in a row', 1, 10, 1], pauseMin: ['Pause length, minutes', 15, 1440, 15], maxDailyLosses: ['Stop for the day after losses', 1, 20, 1],
-    minTrades: ['Trades before auto-learning starts', 5, 50, 1], qty: ['Default quantity (coins)', 0.1, 100, 0.1] };
+    minTrades: ['Trades before auto-learning starts', 5, 50, 1], qty: ['Default quantity (coins)', 0.1, 100, 0.1],
+    sBurst: ['Burst candle size × 1-min ATR', 1, 5, 0.1], sVol: ['Burst volume × 20-min average', 1, 6, 0.5], sCost: ['1-min ATR must be ≥ this × round-trip cost', 0.5, 4, 0.1],
+    sSl: ['Stop: BTC/ETH against by × 1-min ATR', 1, 6, 0.5], sTp: ['Target: move × 1-min ATR', 2, 12, 0.5], sTp1: ['Partial target × 1-min ATR (if on)', 1, 8, 0.5],
+    sTrail: ['Trail after partial, × 1-min ATR (0 = off)', 0, 6, 0.5], sHold: ['Max hold, minutes', 5, 120, 5], sDelta: ['Target delta', 0.3, 0.8, 0.05],
+    sMinDte: ['Min days to expiry', 0.1, 10, 0.1], sMaxDte: ['Max days to expiry', 0.5, 14, 0.5], sConf: ['Order-flow confirmation needed (%)', 0, 100, 5],
+    sMinConf: ['Min confirmations with data', 0, 7, 1], sMaxDay: ['Max scalps per day', 1, 30, 1], sCool: ['Cooldown between scalps, minutes', 0, 60, 1] };
+  const SCALP_KEYS = new Set(['sBurst', 'sVol', 'sCost', 'sSl', 'sTp', 'sTp1', 'sTrail', 'sHold', 'sDelta', 'sMinDte', 'sMaxDte', 'sConf', 'sMinConf', 'sMaxDay', 'sCool']);
+  const COMMON_KEYS = new Set(['lossStreak', 'pauseMin', 'maxDailyLosses', 'minTrades', 'qty']);
   // hard gates: every one must pass (they are the backtested filters + cost controls)
   const GATES = [
     ['trend1h', 'With the 1-hour trend (EMA20 vs EMA50)'], ['trend15', 'With the 15-min trend (EMA20 and its slope)'],
@@ -45,7 +55,8 @@
   let SIGNALS = [], jVer = 0, alertsOn = false, audio = null, wake = null;
   const save = () => { store.set('tr_settings', SET); store.set('tr_journal', JOURNAL); store.set('tr_active', ACTIVE); store.set('tr_weights', WEIGHTS); store.set('tr_tune', TUNE); };
   const W = id => WEIGHTS[id] ?? 1;
-  const V2 = () => JOURNAL.filter(j => j.v === VER);
+  const V2 = () => JOURNAL.filter(j => j.v === VER && (j.style || 'swing') === SET.mode);
+  const CF = () => SET.mode === 'scalp' ? SCONF : CONF;
 
   // ---------------------------------------------------------------- indicators
   const emaArr = (a, n) => { const k = 2 / (n + 1), o = []; let e = null; for (const x of a) { e = e == null ? x : x * k + e * (1 - k); o.push(e); } return o; };
@@ -164,6 +175,106 @@
     return { P0, sl, t1, t2, rr: (t2 - P0) / (P0 - sl), S0: x.spot, atr: a, slS: x.spot - dir * SET.slAtr * a, t1S: x.spot + dir * SET.t1Atr * a, t2S: x.spot + dir * SET.t2Atr * a };
   }
 
+  // ---------------------------------------------------------------- SCALP MODE
+  // Backtest (30 days, 1-min bars, real spreads + fees + decay): scalps only made money on BTC, and only when the 1-min
+  // ATR was at least the round-trip cost. So every gate below is about the move being big enough to pay for the spread.
+  const SGATES = [['burst', 'Momentum burst: last 1-min candle big, on high volume, breaking the 15-min range'], ['trend15', 'With the 15-min trend'],
+    ['regime', '1-min ATR covers the round-trip cost (spread + fees)'], ['contract', 'Contract with size on offer near target delta'],
+    ['ivspike', 'IV not spiking (DVOL 1h ≤ +3)'], ['coin', 'Coin enabled for scalping']];
+  const SCONF = [['s_bar', 'Burst candle delta: buyers vs sellers'], ['s_cvd', 'CVD with you (2 min)'], ['s_book', 'Order book imbalance (60 s avg)'],
+    ['s_big', 'Big futures trade your way (2 min)'], ['s_flow', 'Options flow, ≤ 14-day expiries (5 min)'], ['s_vwap', 'Price on the right side of VWAP'], ['s_1h', 'With the 1-hour trend']];
+  const LASTBAR = {}, SEV = {};
+  function scalpExpiry(c) {
+    const now = Date.now(), ts = new Map(); for (const i of O[c].inst.values()) ts.set(i.exp, i.exp_ts);
+    return expiries(c).find(e => { const d = (ts.get(e) - now) / DAY; return d >= SET.sMinDte && d <= SET.sMaxDte; }) || null;
+  }
+  function scalpContract(c, exp, dir) { // cheapest round trip per unit of delta
+    if (!exp) return null; const st = O[c], idx = st.index || 0; let best = null;
+    for (const r of buildChain(st, exp, Date.now()).chain) {
+      const o = dir > 0 ? r.C : r.P; if (!o || !o.ask || !o.bid || o.delta == null || (o.ask_qty || 0) < 0.5) continue;
+      const d = Math.abs(o.delta); if (d < SET.sDelta - 0.12 || d > SET.sDelta + 0.12) continue;
+      const askUsd = o.ask * idx, bidUsd = o.bid * idx, fee = Math.min(0.0003 * idx, 0.125 * askUsd), costUsd = askUsd - bidUsd + 2 * fee;
+      const cand = { inst: `${c}-${exp}-${r.k}-${dir > 0 ? 'C' : 'P'}`, k: r.k, ask: o.ask, bid: o.bid, askUsd, bidUsd, delta: o.delta, gamma: o.gamma, theta: o.theta, iv: o.iv,
+        spread: (o.ask - o.bid) / ((o.ask + o.bid) / 2) * 100, askQty: o.ask_qty, fee, costUsd, costUnd: costUsd / d };
+      if (!best || cand.costUnd < best.costUnd) best = cand;
+    }
+    return best;
+  }
+  async function loadM1(c) {
+    K[c].m1ts = Date.now();
+    try { const now = Date.now(), a = await rpc('public/get_tradingview_chart_data', { instrument_name: F[c].inst, start_timestamp: Math.min(dayStart(), now - 4 * 3600000), end_timestamp: now, resolution: '1' }); K[c].m1 = toBars(a); } catch (e) { console.warn('m1', e); }
+  }
+  function scalpEval(c, x) {
+    const now = Date.now(), m1 = K[c].m1, cur = Math.floor(now / 60000) * 60000, bi = m1.findIndex(b => b.t === cur - 60000);
+    if (bi < 25) return null;
+    const bar = m1[bi], prev = m1.slice(0, bi), A = atr(prev.slice(-80), 20), vavg = prev.slice(-20).reduce((s, b) => s + b.v, 0) / 20;
+    const hi15 = Math.max(...prev.slice(-15).map(b => b.h)), lo15 = Math.min(...prev.slice(-15).map(b => b.l)), rng = bar.h - bar.l, pos = rng ? (bar.c - bar.l) / rng : 0.5;
+    const fp = F[c].candles[60].find(k => k.t * 1000 === bar.t), f = F[c], st = O[c], exp = scalpExpiry(c);
+    const cvd2 = f.cvdHist.length && f.cvdHist[0][0] * 1000 <= now - 110000 ? valAt(f.cvdHist.map(([s2, v]) => [s2 * 1000, v]), now - 120000) : null;
+    const cvdChg = cvd2 != null ? f.cvdHist.at(-1)[1] - cvd2 : null;
+    let fn = 0, ft = 0; for (const t of st.win || []) if (t.t >= now - 300000 && !t.block && (!t.exp_ts || t.exp_ts - now <= 14 * DAY)) { const sgn = (t.cp === 'C' ? 1 : -1) * (t.side === 'BUY' ? 1 : -1); fn += sgn * t.usd; ft += t.usd; }
+    const big = f.big.filter(b => b.t >= now - 120000), n = (v, d = 1) => nf(v, d), minFlow = c === 'BTC' ? 5000 : 2000;
+    const side = dir => {
+      const b = dir > 0, con = scalpContract(c, exp, dir), P = (p, v) => ({ p, v });
+      const burstOk = rng >= SET.sBurst * A && bar.v >= SET.sVol * vavg && (b ? pos >= 0.75 && bar.c > hi15 : pos <= 0.25 && bar.c < lo15);
+      const g = {
+        burst: P(burstOk, `candle ${n(rng / A, 1)}× ATR (need ${SET.sBurst}) · volume ${n(bar.v / vavg, 1)}× (need ${SET.sVol}) · ${b ? (bar.c > hi15 ? 'broke' : 'below') + ' 15-min high' : (bar.c < lo15 ? 'broke' : 'above') + ' 15-min low'}`),
+        trend15: x.e15 == null ? P(null, 'loading') : P(b ? x.c15 > x.e15 && x.e15 > x.e15p : x.c15 < x.e15 && x.e15 < x.e15p, `15m EMA20 ${n(x.e15)} (${x.e15 > x.e15p ? 'rising' : 'falling'})`),
+        regime: !con ? P(null, 'no contract') : P(A >= SET.sCost * con.costUnd, `1-min ATR $${n(A, 2)} vs cost $${n(con.costUnd, 2)} of ${c} movement`),
+        contract: !con ? P(false, exp ? 'none near target delta with size' : `no expiry between ${SET.sMinDte} and ${SET.sMaxDte} days`) : P(true, `${con.inst} · spread ${n(con.spread)}% · fees $${n(2 * con.fee, 2)}`),
+        ivspike: x.dvolChg == null ? P(null, 'loading') : P(x.dvolChg <= 3, `DVOL 1h ${sg(x.dvolChg, 1)}`),
+        coin: P((SET.sCoins || []).includes(c), (SET.sCoins || []).includes(c) ? 'enabled' : 'off (turn on in settings)'),
+      };
+      const bd = fp && fp.buy + fp.sell ? (fp.buy - fp.sell) / (fp.buy + fp.sell) : null;
+      const cf = {
+        s_bar: bd == null ? P(null, 'no footprint for that minute') : P(b ? bd >= 0.2 : bd <= -0.2, `${sg(bd * 100, 0)}% (need ${b ? '≥ +20' : '≤ −20'}%)`),
+        s_cvd: cvdChg == null ? P(null, 'collecting (2 min)') : P(b ? cvdChg > 0 : cvdChg < 0, `${sg(cvdChg, 2)} ${c}`),
+        s_book: x.imb == null ? P(null, 'no book') : P(b ? x.imb > 0.1 : x.imb < -0.1, `${sg(x.imb * 100, 0)}% avg`),
+        s_big: P(big.some(t => t.side === (b ? 'BUY' : 'SELL')), big.length ? big.map(t => `${t.side} ${usd(t.usd)}`).slice(0, 3).join(', ') : 'none in 2 min'),
+        s_flow: ft < minFlow ? P(null, `thin (${usd(ft)})`) : P(b ? fn > 0 : fn < 0, `net ${usd(fn)}`),
+        s_vwap: x.vwap == null ? P(null, 'no data') : P(b ? x.spot > x.vwap : x.spot < x.vwap, `price ${n(x.spot)} vs VWAP ${n(x.vwap)}`),
+        s_1h: x.e50h == null ? P(null, 'loading') : P(b ? x.c60 > x.e50h && x.e20h > x.e50h : x.c60 < x.e50h && x.e20h < x.e50h, `1h EMA20 ${n(x.e20h)} · EMA50 ${n(x.e50h)}`),
+      };
+      const gatesOk = SGATES.every(([id]) => g[id].p === true), failed = SGATES.filter(([id]) => g[id].p !== true).map(([, l]) => l);
+      let tot = 0, got = 0, have = 0; for (const [id] of SCONF) { const it = cf[id]; if (it.p === null) continue; have++; tot += W(id); if (it.p) got += W(id); }
+      return { gates: g, conf: cf, gatesOk, failed, have, score: tot ? got / tot * 100 : 0, con };
+    };
+    return { bar: { t: bar.t, rng, A, vavg, v: bar.v, pos }, A, exp, bull: side(1), bear: side(-1) };
+  }
+  function scalpPlan(x, dir, con, A) {
+    const S0 = x.spot, P0 = con.askUsd, est = dS => Math.max(0.01 * P0, P0 + con.delta * dS + 0.5 * con.gamma * dS * dS);
+    const slS = S0 - dir * SET.sSl * A, tpS = S0 + dir * SET.sTp * A, tp1S = S0 + dir * SET.sTp1 * A;
+    const sl = Math.min(P0 * 0.97, est(slS - S0)), t2 = est(tpS - S0), t1 = est(tp1S - S0);
+    return { P0, sl, t1, t2, rr: (t2 - P0) / (P0 - sl), S0, atr: A, slS, tpS, tp1S, t1S: tp1S, t2S: tpS };
+  }
+  function scalpsToday(c) { const d = dayStart(); return JOURNAL.filter(j => j.style === 'scalp' && j.c === c && j.entryT >= d).length + ACTIVE.filter(t => t.style === 'scalp' && t.c === c).length; }
+  function manageScalp(t) {
+    const v = optVal(t), spot = F[t.c].last; if (!v || !spot) { t.advice = ['Waiting for prices…']; return; }
+    const now = Date.now(), dir = t.dir, risk = t.entry - t.sl0, adv = [], cn = t.c;
+    t.cur = v.exit; t.mark = v.mark; t.peak = Math.max(t.peak, v.mark);
+    t.mfe = Math.max(t.mfe ?? 0, (v.mark - t.entry) / risk); t.mae = Math.min(t.mae ?? 0, (v.mark - t.entry) / risk);
+    t.ext = t.ext == null ? spot : dir > 0 ? Math.max(t.ext, spot) : Math.min(t.ext, spot);
+    if (SET.sHalf && !t.t1Hit && (spot - t.tp1S) * dir >= 0) { t.t1Hit = true; notify('Partial target hit', `${t.inst}: book 50% now.`, 'good'); }
+    if (t.t1Hit && SET.sTrail > 0) t.slS = dir > 0 ? Math.max(t.slS, t.ext - SET.sTrail * t.atr) : Math.min(t.slS, t.ext + SET.sTrail * t.atr);
+    let exit = null;
+    if ((spot - t.slS) * dir <= 0) exit = t.t1Hit && SET.sTrail > 0 ? 'Trailing stop' : 'Stop loss';
+    else if ((spot - t.tpS) * dir >= 0) exit = 'Target';
+    else if (now - t.entryT >= SET.sHold * 60000) exit = 'Time stop';
+    else if (v.exp_ts && v.exp_ts - now < 3600000) exit = 'Expiry near';
+    if (exit) {
+      if (t.mode === 'paper') return closeTrade(t, v.exit, exit);
+      if (t.exitAlert !== exit) { t.exitAlert = exit; notify(`EXIT NOW: ${exit}`, `${t.inst}: sell at about $${nf(v.exit, 2)}, then press "I exited".`, 'exit'); save(); }
+      adv.unshift(`EXIT NOW: ${exit}`);
+    } else {
+      t.exitAlert = null;
+      adv.push(`Scalp: exit if ${cn} reaches ${nf(t.slS, 1)} (stop) or ${nf(t.tpS, 1)} (target). ${cn} now ${nf(spot, 1)}.`);
+      if (SET.sHalf && !t.t1Hit) adv.push(`Partial: book 50% at ${nf(t.tp1S, 1)}.`);
+      adv.push(`${nf(Math.max(0, SET.sHold - (now - t.entryT) / 60000), 0)} min left before the time stop. Don't add to a scalp and don't widen the stop.`);
+      adv.push(`Best so far ${sg(t.mfe, 2)}R · worst ${sg(t.mae, 2)}R.`);
+    }
+    t.advice = adv;
+  }
+
   // ---------------------------------------------------------------- risk brakes
   function brake() {
     const now = Date.now(), J = V2(), day = J.filter(j => j.exitT >= dayStart()), dl = day.filter(j => !j.win).length;
@@ -191,9 +302,11 @@
     const t = { v: VER, id: Date.now() + Math.random().toString(36).slice(2, 6), c: sig.c, dir: sig.dir, inst: sig.con.inst, mode, qty: SET.qty, entryT: Date.now(),
       entry: p.P0, S0: p.S0, atr: p.atr, delta: sig.con.delta, gamma: sig.con.gamma, sl: p.sl, sl0: p.sl, t1: p.t1, t2: p.t2, t1Hit: false, peak: p.P0, mfe: 0, mae: 0,
       ivEntry: sig.con.iv, score: sig.score, items: Object.fromEntries(Object.entries(sig.conf).map(([k, v]) => [k, v.p])), exp: x?.exp,
-      ctx: { spread: sig.con.spread, rvIv: x?.rvIv, dvol: x?.dvol, theta: Math.abs(sig.con.theta) / p.P0 * 100 }, notes: '' };
+      ctx: { spread: sig.con.spread, rvIv: x?.rvIv, dvol: x?.dvol, theta: Math.abs(sig.con.theta) / p.P0 * 100, costUnd: sig.con.costUnd }, notes: '',
+      style: sig.style || 'swing', slS: p.slS, tpS: p.tpS, tp1S: p.tp1S };
     ACTIVE.push(t); SIGNALS = SIGNALS.filter(s => s !== sig); save(); jVer++;
-    notify(`${mode === 'paper' ? 'Paper' : 'Live'} trade opened`, `${t.inst} at $${nf(t.entry, 2)} · SL $${nf(t.sl, 2)} · T1 $${nf(t.t1, 2)} · T2 $${nf(t.t2, 2)}`);
+    notify(`${mode === 'paper' ? 'Paper' : 'Live'} ${t.style} opened`, t.style === 'scalp' ? `${t.inst} at $${nf(t.entry, 2)} · stop ${t.c} ${nf(t.slS, 1)} · target ${nf(t.tpS, 1)} · max ${SET.sHold} min`
+      : `${t.inst} at $${nf(t.entry, 2)} · SL $${nf(t.sl, 2)} · T1 $${nf(t.t1, 2)} · T2 $${nf(t.t2, 2)}`);
   }
   function optVal(t) { const i = O[t.c].inst.get(t.inst), idx = O[t.c].index || 0; if (!i) return null; const px = i.bid || i.mark; return px ? { exit: px * idx, mark: (i.mark || px) * idx, iv: i.iv, exp_ts: i.exp_ts } : null; }
   function closeTrade(t, price, reason) {
@@ -205,6 +318,7 @@
     notify(`Trade closed: ${reason}`, `${t.inst} ${sg(pnl, 2)} USD (${sg(R, 2)}R)`, pnl > 0 ? 'good' : 'exit');
   }
   function manage(t) {
+    if (t.style === 'scalp') return manageScalp(t);
     const v = optVal(t), x = EV[t.c]; if (!v) { t.advice = ['Waiting for option price…']; return; }
     const now = Date.now(), dir = t.dir, risk = t.entry - t.sl0, adv = [];
     t.cur = v.exit; t.mark = v.mark; t.peak = Math.max(t.peak, v.mark);              // levels trigger on mark, fills at bid
@@ -238,14 +352,14 @@
 
   // ---------------------------------------------------------------- learning: weights + threshold
   function itemStats() {
-    const s = {}; for (const [id] of CONF) s[id] = { np: 0, wp: 0, nf: 0, wf: 0 };
-    for (const j of V2()) for (const [id] of CONF) { const v = j.items?.[id]; if (v === true) { s[id].np++; if (j.win) s[id].wp++; } else if (v === false) { s[id].nf++; if (j.win) s[id].wf++; } }
+    const s = {}; for (const [id] of CF()) s[id] = { np: 0, wp: 0, nf: 0, wf: 0 };
+    for (const j of V2()) for (const [id] of CF()) { const v = j.items?.[id]; if (v === true) { s[id].np++; if (j.win) s[id].wp++; } else if (v === false) { s[id].nf++; if (j.win) s[id].wf++; } }
     return s;
   }
   function updateWeights() {
-    const J = V2(); if (!SET.adaptive || J.length < SET.minTrades) { WEIGHTS = {}; return; }
+    const J = V2(); if (!SET.adaptive || J.length < SET.minTrades) { for (const [id] of CF()) delete WEIGHTS[id]; return; }
     const s = itemStats(), wr = J.filter(j => j.win).length / J.length;
-    for (const [id] of CONF) {
+    for (const [id] of CF()) {
       const x = s[id]; if (x.np < 3) { WEIGHTS[id] = 1; continue; }
       const edge = x.nf >= 3 ? x.wp / x.np - x.wf / x.nf : x.wp / x.np - wr;
       WEIGHTS[id] = Math.round(Math.min(2.5, Math.max(0.4, 1 + 2 * edge)) * 100) / 100;
@@ -253,10 +367,11 @@
   }
   function autoTune() { // raise the bar when recent results are poor, relax it slowly when they are good
     const J = V2(); if (!SET.autoTune || J.length < SET.minTrades || J.length % 5) return;
-    const last = J.slice(0, 10), e10 = last.reduce((s, j) => s + j.R, 0) / last.length, old = SET.threshold;
-    if (e10 < -0.1 && SET.threshold < 90) SET.threshold = Math.min(90, SET.threshold + 5);
-    else if (J.length >= 20 && J.slice(0, 20).reduce((s, j) => s + j.R, 0) / 20 > 0.2 && SET.threshold > 65) SET.threshold = Math.max(65, SET.threshold - 5);
-    if (SET.threshold !== old) { TUNE.unshift({ t: Date.now(), from: old, to: SET.threshold, why: `last 10 trades averaged ${sg(e10, 2)}R` }); TUNE = TUNE.slice(0, 20); buildSettings(); notify('Checklist auto-tuned', `Confirmation threshold ${old}% → ${SET.threshold}% (${TUNE[0].why}).`); }
+    const key = SET.mode === 'scalp' ? 'sConf' : 'threshold', lo = SET.mode === 'scalp' ? 30 : 65;
+    const last = J.slice(0, 10), e10 = last.reduce((s, j) => s + j.R, 0) / last.length, old = SET[key];
+    if (e10 < -0.1 && SET[key] < 90) SET[key] = Math.min(90, SET[key] + 5);
+    else if (J.length >= 20 && J.slice(0, 20).reduce((s, j) => s + j.R, 0) / 20 > 0.2 && SET[key] > lo) SET[key] = Math.max(lo, SET[key] - 5);
+    if (SET[key] !== old) { TUNE.unshift({ t: Date.now(), from: old, to: SET[key], why: `${SET.mode}: last 10 trades averaged ${sg(e10, 2)}R` }); TUNE = TUNE.slice(0, 20); buildSettings(); notify('Checklist auto-tuned', `${SET.mode} confirmation threshold ${old}% → ${SET[key]}% (${TUNE[0].why}).`); }
   }
 
   // ---------------------------------------------------------------- main loop (every 2 s)
@@ -266,6 +381,24 @@
       if (STATUS.ws && now - K[c].ts > 30000) loadCandles(c);
       const x = context(c); if (!x) { EV[c] = null; continue; }
       const bull = evalSide(c, x, 1), bear = evalSide(c, x, -1); EV[c] = { ctx: x, bull, bear };
+      if (SET.mode === 'scalp') {
+        if (STATUS.ws && Math.floor(now / 60000) * 60000 + 2500 < now && (K[c].m1ts || 0) < Math.floor(now / 60000) * 60000 + 2000) loadM1(c);
+        const se = SEV[c] = scalpEval(c, x); if (!se) continue;
+        const cap = scalpsToday(c) >= SET.sMaxDay;
+        for (const [dir, r] of [[1, se.bull], [-1, se.bear]]) {
+          const fresh = now - (se.bar.t + 60000) < 45000 && LASTBAR[c] !== se.bar.t;
+          const ok = r.gatesOk && r.have >= SET.sMinConf && r.score >= SET.sConf && r.con && se.A;
+          const busy = stop || cap || ACTIVE.some(t => t.c === c) || SIGNALS.some(s => s.c === c) || now - LAST[c] < SET.sCool * 60000;
+          if (ok && fresh && !busy) {
+            LASTBAR[c] = se.bar.t;
+            const sig = { style: 'scalp', c, dir, t: now, score: r.score, conf: r.conf, con: r.con, plan: scalpPlan(x, dir, r.con, se.A) };
+            SIGNALS.push(sig); LAST[c] = now;
+            notify(`SCALP: BUY ${dir > 0 ? 'CALL' : 'PUT'} ${c}`, `${r.con.inst} · entry ≈ $${nf(sig.plan.P0, 2)} · stop ${c} ${nf(sig.plan.slS, 1)} · target ${nf(sig.plan.tpS, 1)}`, 'good');
+            if (SET.autoPaper) openTrade(sig, 'paper');
+          }
+        }
+        continue;
+      }
       for (const [dir, r, o] of [[1, bull, bear], [-1, bear, bull]]) {
         const ok = r.gatesOk && r.have >= SET.minConf && r.score >= SET.threshold && o.score <= SET.oppMax && r.con && x.atr;
         if (!ok) { delete PEND[c][dir]; continue; }
@@ -279,9 +412,9 @@
         }
       }
     }
-    SIGNALS = SIGNALS.filter(s => { const r = EV[s.c]?.[s.dir > 0 ? 'bull' : 'bear']; return now - s.t < 180000 && r?.gatesOk && r.score >= SET.threshold - 10; });
+    SIGNALS = SIGNALS.filter(s => { if (s.style === 'scalp') return now - s.t < 60000 && SET.mode === 'scalp'; const r = EV[s.c]?.[s.dir > 0 ? 'bull' : 'bear']; return SET.mode === 'swing' && now - s.t < 180000 && r?.gatesOk && r.score >= SET.threshold - 10; });
     for (const t of ACTIVE.slice()) manage(t);
-    window.ENGINE_WANT = Object.fromEntries(CUR.map(c => [c, { exps: [EV[c]?.ctx?.exp].filter(Boolean) }]));
+    window.ENGINE_WANT = Object.fromEntries(CUR.map(c => [c, { exps: [EV[c]?.ctx?.exp, SET.mode === 'scalp' ? scalpExpiry(c) : null].filter(Boolean) }]));
     window.ENGINE_WANT.insts = ACTIVE.map(t => t.inst);
   }
   window.ENGINE_WANT = { insts: ACTIVE.map(t => t.inst) };
@@ -302,7 +435,18 @@
         <ul class="adv">${(t.advice || []).map((a, i) => `<li class="${i === 0 && t.exitAlert ? 'neg' : ''}">${esc(a)}</li>`).join('')}</ul>
         <div class="trrow">${t.exitAlert ? `<button class="btn primary" data-act="exited" data-id="${t.id}">I exited at $${nf(t.cur, 2)}</button>` : ''}<button class="btn" data-act="close" data-id="${t.id}">Close now at $${nf(t.cur, 2)}</button></div></div>`;
     }
-    for (const s of sig) {
+    for (const s of sig.filter(s => s.style === 'scalp')) {
+      const p = s.plan, left = Math.max(0, 60 - (Date.now() - s.t) / 1000);
+      h += `<div class="trcard"><div class="trrow"><span class="trbig ${dirCls(s.dir)}">SCALP · ${dirTxt(s.dir)}</span><span class="pill">order flow ${nf(s.score, 0)}%</span><span class="mut">valid ${nf(left, 0)} s</span></div>
+        <table class="plan"><tr><td>Contract</td><td><b>${esc(s.con.inst)}</b> · Δ ${nf(s.con.delta, 2)} · spread ${nf(s.con.spread, 1)}% · round trip costs ${c} $${nf(s.con.costUnd, 1)} of movement</td></tr>
+        <tr><td>Entry</td><td>buy now at about <b>$${nf(p.P0, 2)}</b> with ${c} near ${nf(p.S0, 1)}. Scalps go stale fast: skip it if price has already run past ${nf(p.S0 + s.dir * p.atr, 1)}.</td></tr>
+        <tr><td>Stop</td><td class="neg">${c} ${nf(p.slS, 1)} (${SET.sSl}× 1-min ATR) ≈ option $${nf(p.sl, 2)}</td></tr>
+        <tr><td>Target</td><td class="pos">${c} ${nf(p.tpS, 1)} (${SET.sTp}× ATR) ≈ option $${nf(p.t2, 2)}${SET.sHalf ? ` · book 50% at ${nf(p.tp1S, 1)}` : ''}</td></tr>
+        <tr><td>Time</td><td>exit after ${SET.sHold} min whatever happens · 1-min ATR $${nf(p.atr, 1)}</td></tr></table>
+        <div class="trrow"><button class="btn primary" data-act="take" data-mode="live" data-t="${s.t}">I bought it (track live)</button><button class="btn" data-act="take" data-mode="paper" data-t="${s.t}">Paper trade</button><button class="btn" data-act="skip" data-t="${s.t}">Skip</button></div>
+        <div class="note">Exits watch the ${c} price itself, which is faster and cleaner than the option's mark for a scalp. On CoinDCX, buy the same strike and expiry.</div></div>`;
+    }
+    for (const s of sig.filter(s => s.style !== 'scalp')) {
       const p = s.plan;
       h += `<div class="trcard"><div class="trrow"><span class="trbig ${dirCls(s.dir)}">SIGNAL · ${dirTxt(s.dir)}</span><span class="pill">score ${nf(s.score, 0)}%</span><span class="mut">${tm(s.t)}</span></div>
         <table class="plan"><tr><td>Contract</td><td><b>${esc(s.con.inst)}</b> · Δ ${nf(s.con.delta, 2)} · IV ${nf(s.con.iv, 1)} · spread ${nf(s.con.spread, 1)}%</td></tr>
@@ -314,26 +458,44 @@
         <div class="trrow"><button class="btn primary" data-act="take" data-mode="live" data-t="${s.t}">I bought it (track live)</button><button class="btn" data-act="take" data-mode="paper" data-t="${s.t}">Paper trade</button><button class="btn" data-act="skip" data-t="${s.t}">Skip</button></div>
         <div class="note">Prices are Deribit's. Stops and targets trigger on the option's mark price, so the spread alone never stops you out. On CoinDCX, buy the same strike and expiry, and follow the exit alerts here.</div></div>`;
     }
+    if (!h && SET.mode === 'scalp') {
+      const se = SEV[c], stop = brake();
+      if (!se) { el.innerHTML = `<div class="trcard"><span class="trbig mut">SCALP · warming up…</span><div class="note">Loading 1-minute candles.</div></div>`; return; }
+      const best = se.bull.failed.length <= se.bear.failed.length ? [1, se.bull] : [-1, se.bear], r = best[1];
+      const why = stop || (scalpsToday(c) >= SET.sMaxDay ? `Daily scalp limit reached (${SET.sMaxDay}).` : !r.gates.coin.p ? `${c} scalping is off. The backtest lost money on ${c}; turn it on in settings to try anyway.`
+        : !r.gates.regime.p ? `Market too slow for scalping: ${r.gates.regime.v}. Scalps only pay when the 1-min move is bigger than the spread.`
+        : !r.gates.burst.p ? `Waiting for a momentum burst. Last candle: ${r.gates.burst.v}.` : r.failed.length ? `Gate failing: ${r.failed[0]}.` : r.score < SET.sConf ? `Order flow ${nf(r.score, 0)}% (need ${SET.sConf}%).` : 'Waiting for the next candle close.');
+      el.innerHTML = `<div class="trcard"><div class="trrow"><span class="trbig mut">SCALP · NO TRADE</span></div><div class="${stop ? 'neg' : ''}" style="margin:4px 0 8px">${esc(why)}</div>
+        <div class="meters">${meter('Call', se.bull, SGATES, SET.sConf)}${meter('Put', se.bear, SGATES, SET.sConf)}</div>
+        <div class="note">Checks every completed 1-minute candle · 1-min ATR $${nf(se.A, 2)} · expiry ${esc(se.exp || '—')} · scalps today ${scalpsToday(c)}/${SET.sMaxDay}. Most minutes have no scalp; that is expected.</div></div>`;
+      return;
+    }
     if (!h) {
       const stop = brake(), b = e.bull, r = e.bear, best = b.score >= r.score ? [1, b, r] : [-1, r, b], left = SET.cooldown * 60000 - (Date.now() - LAST[c]);
       const why = stop ? stop : !best[1].gatesOk ? `${best[1].failed.length} gate${best[1].failed.length > 1 ? 's' : ''} failing for ${best[0] > 0 ? 'calls' : 'puts'}: ${best[1].failed.slice(0, 2).join('; ')}${best[1].failed.length > 2 ? '…' : ''}`
         : best[1].have < SET.minConf ? `only ${best[1].have} confirmations have data yet (need ${SET.minConf})` : best[1].score < SET.threshold ? `confirmations ${nf(best[1].score, 0)}% (need ${SET.threshold}%)`
         : best[2].score > SET.oppMax ? `opposite side too strong (${nf(best[2].score, 0)}%)` : PEND[c][best[0]] ? 'setup must hold a few more seconds' : left > 0 ? `cooldown ${nf(left / 60000, 0)} min` : 'waiting';
       h = `<div class="trcard"><div class="trrow"><span class="trbig mut">NO TRADE</span></div><div class="${stop ? 'neg' : ''}" style="margin:4px 0 8px">${esc(why)}</div>
-        <div class="meters">${meter('Call', b)}${meter('Put', r)}</div>
+        <div class="meters">${meter('Call', b, GATES, SET.threshold)}${meter('Put', r, GATES, SET.threshold)}</div>
         <div class="note">Engine expiry ${esc(e.ctx.exp || '—')} · spot ${nf(e.ctx.spot, 1)} · ATR(5m) ${nf(e.ctx.atr, 1)} · realized/implied ${nf(e.ctx.rvIv, 2)}. No trade is the most common correct answer for an option buyer.</div></div>`;
     }
     el.innerHTML = h;
   }
-  const meter = (l, s) => { const g = GATES.length - s.failed.length; return `<div class="meter"><span>${l}</span><div class="bar"><i style="width:${Math.min(100, s.score).toFixed(0)}%;background:${s.gatesOk && s.score >= SET.threshold ? 'var(--buy)' : 'var(--text-muted)'}"></i><b style="left:${SET.threshold}%"></b></div><span class="num">${nf(s.score, 0)}%</span><span class="mut sm">gates ${g}/${GATES.length}</span></div>`; };
+  const meter = (l, s, G, th) => { const g = G.length - s.failed.length; return `<div class="meter"><span>${l}</span><div class="bar"><i style="width:${Math.min(100, s.score).toFixed(0)}%;background:${s.gatesOk && s.score >= th ? 'var(--buy)' : 'var(--text-muted)'}"></i><b style="left:${th}%"></b></div><span class="num">${nf(s.score, 0)}%</span><span class="mut sm">gates ${g}/${G.length}</span></div>`; };
   function ladder(t) {
-    const pts = [['SL', t.sl, 'neg'], ['Entry', t.entry, ''], ['T1', t.t1, 'pos'], ['T2', t.t2, 'pos']], lo = Math.min(t.sl, t.mark ?? t.sl) * 0.97, hi = Math.max(t.t2, t.mark ?? t.t2) * 1.02;
+    const pts = t.style === 'scalp' ? [['Stop', t.sl, 'neg'], ['Entry', t.entry, ''], ...(SET.sHalf ? [['Partial', t.t1, 'pos']] : []), ['Target', t.t2, 'pos']] : [['SL', t.sl, 'neg'], ['Entry', t.entry, ''], ['T1', t.t1, 'pos'], ['T2', t.t2, 'pos']], lo = Math.min(t.sl, t.mark ?? t.sl) * 0.97, hi = Math.max(t.t2, t.mark ?? t.t2) * 1.02;
     const x = v => ((v - lo) / (hi - lo) * 100).toFixed(1);
     return `<div class="lad">${pts.map(([l, v, c]) => `<span class="tick ${c}" style="left:${x(v)}%"><i></i>${l}<br>$${nf(v, 2)}</span>`).join('')}${t.mark != null ? `<span class="now" style="left:${x(t.mark)}%" title="mark now"></span>` : ''}</div>`;
   }
   function renderChecklist() {
-    const e = EV[sel.cur]; if (!e) { $('trCheck').innerHTML = ''; return; }
+    const e = SET.mode === 'scalp' ? SEV[sel.cur] : EV[sel.cur]; if (!e) { $('trCheck').innerHTML = ''; return; }
     const row = (id, l, a, b, w) => `<tr><td>${l}<div class="mut sm">${esc(a[id].v)}${b[id].v !== a[id].v ? ' · ' + esc(b[id].v) : ''}</div></td><td>${mark(a[id])}</td><td>${mark(b[id])}</td><td class="num">${w}</td></tr>`;
+    if (SET.mode === 'scalp') {
+      $('trCheck').innerHTML = `<table class="chk"><thead><tr><th>Scalp gates: all must pass</th><th>Call</th><th>Put</th><th></th></tr></thead><tbody>${SGATES.map(([id, l]) => row(id, l, e.bull.gates, e.bear.gates, '')).join('')}</tbody>
+        <thead><tr><th>Order-flow confirmations</th><th>Call</th><th>Put</th><th>Weight</th></tr></thead><tbody>${SCONF.map(([id, l]) => row(id, l, e.bull.conf, e.bear.conf, nf(W(id), 2))).join('')}
+        <tr class="tot"><td>Score (need ${SET.sConf}%, ≥ ${SET.sMinConf} with data)</td><td class="num">${nf(e.bull.score, 0)}%</td><td class="num">${nf(e.bear.score, 0)}%</td><td></td></tr></tbody></table>`;
+      return;
+    }
     $('trCheck').innerHTML = `<table class="chk"><thead><tr><th>Gates: all must pass</th><th>Call</th><th>Put</th><th></th></tr></thead><tbody>${GATES.map(([id, l]) => row(id, l, e.bull.gates, e.bear.gates, '')).join('')}</tbody>
       <thead><tr><th>Confirmations: weighted score</th><th>Call</th><th>Put</th><th>Weight</th></tr></thead><tbody>${CONF.map(([id, l]) => row(id, l, e.bull.conf, e.bear.conf, nf(W(id), 2))).join('')}
       <tr class="tot"><td>Score (need ${SET.threshold}%, opposite ≤ ${SET.oppMax}%)</td><td class="num">${nf(e.bull.score, 0)}%</td><td class="num">${nf(e.bear.score, 0)}%</td><td></td></tr></tbody></table>`;
@@ -344,18 +506,18 @@
     const all = JOURNAL, J = V2(), n = J.length, wins = J.filter(j => j.win), loss = J.filter(j => !j.win);
     const avgW = wins.length ? wins.reduce((s, j) => s + j.R, 0) / wins.length : 0, avgL = loss.length ? loss.reduce((s, j) => s + j.R, 0) / loss.length : 0;
     const exp = n ? J.reduce((s, j) => s + j.R, 0) / n : null, pnl = J.reduce((s, j) => s + j.pnl, 0), live = J.filter(j => j.mode === 'live');
-    $('rvTiles').innerHTML = tile('v2 closed trades', nf(n), `${live.length} live · ${n - live.length} paper · ${all.length - n} older v1`) + tile('Win rate', n ? nf(wins.length / n * 100, 0) + '%' : '—', `${wins.length} W / ${loss.length} L`) +
+    $('rvTiles').innerHTML = tile(`${SET.mode === 'scalp' ? 'Scalp' : 'Swing'} trades (v2)`, nf(n), `${live.length} live · ${n - live.length} paper · ${all.length - n} other`) + tile('Win rate', n ? nf(wins.length / n * 100, 0) + '%' : '—', `${wins.length} W / ${loss.length} L`) +
       tile('Expectancy', exp == null ? '—' : sg(exp, 2) + 'R', 'average result per trade', cls(exp)) + tile('Avg win / loss', `${sg(avgW, 2)}R / ${sg(avgL, 2)}R`, 'in units of initial risk') +
-      tile('Total P&L', sg(pnl, 2) + ' USD', 'Deribit prices × qty', cls(pnl)) + tile('Learning', SET.adaptive ? (n >= SET.minTrades ? 'ACTIVE' : `after ${SET.minTrades - n} more`) : 'off', `threshold now ${SET.threshold}%`);
+      tile('Total P&L', sg(pnl, 2) + ' USD', 'Deribit prices × qty', cls(pnl)) + tile('Learning', SET.adaptive ? (n >= SET.minTrades ? 'ACTIVE' : `after ${SET.minTrades - n} more`) : 'off', `threshold now ${SET.mode === 'scalp' ? SET.sConf : SET.threshold}%`);
     $('rvAutopsy').innerHTML = autopsy(all);
     const s = itemStats();
-    $('rvItems').innerHTML = `<thead><tr><th>Confirmation</th><th>Win % when passed</th><th>Win % when failed</th><th>Weight</th></tr></thead><tbody>${CONF.map(([id, l]) => {
+    $('rvItems').innerHTML = `<thead><tr><th>Confirmation (${SET.mode})</th><th>Win % when passed</th><th>Win % when failed</th><th>Weight</th></tr></thead><tbody>${CF().map(([id, l]) => {
       const x = s[id]; return `<tr><td>${l}</td><td class="num">${x.np ? nf(x.wp / x.np * 100, 0) + '% (' + x.np + ')' : '—'}</td><td class="num">${x.nf ? nf(x.wf / x.nf * 100, 0) + '% (' + x.nf + ')' : '—'}</td><td class="num ${W(id) > 1 ? 'pos' : W(id) < 1 ? 'neg' : ''}">${nf(W(id), 2)}</td></tr>`; }).join('')}</tbody>`;
     const rs = {}; for (const j of all) { const k = (j.v === VER ? '' : 'v1 · ') + j.reason; rs[k] = rs[k] || [0, 0]; rs[k][0]++; rs[k][1] += j.R; }
     $('rvBuckets').innerHTML = `<table><thead><tr><th>Exit reason</th><th>Trades</th><th>Avg R</th></tr></thead><tbody>${Object.entries(rs).map(([k, [m, r]]) => `<tr><td>${esc(k)}</td><td>${m}</td><td class="${cls(r)}">${sg(r / m, 2)}</td></tr>`).join('') || '<tr><td colspan="3" class="mut">No trades yet</td></tr>'}</tbody></table>
       ${TUNE.length ? `<table style="margin-top:10px"><thead><tr><th>Auto-tune log</th><th>Threshold</th></tr></thead><tbody>${TUNE.slice(0, 6).map(u => `<tr><td>${new Date(u.t).toLocaleString([], { hour12: false, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · ${esc(u.why)}</td><td>${u.from}% → ${u.to}%</td></tr>`).join('')}</tbody></table>` : ''}`;
-    $('rvLog').innerHTML = `<thead><tr><th>Closed</th><th>Ver</th><th>Mode</th><th>Side</th><th>Contract</th><th>Entry</th><th>Exit</th><th>P&amp;L</th><th>R</th><th>Best / worst</th><th>Held</th><th>Exit reason</th><th>Notes</th><th></th></tr></thead><tbody>${all.slice(0, 100).map(j =>
-      `<tr><td>${new Date(j.exitT).toLocaleString([], { hour12: false, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td><td>v${j.v || 1}</td><td>${j.mode}</td><td class="${dirCls(j.dir)}">${j.dir > 0 ? 'CALL' : 'PUT'}</td><td>${esc(j.inst)}</td><td>$${nf(j.entry, 2)}</td><td>$${nf(j.exitPx, 2)}</td>
+    $('rvLog').innerHTML = `<thead><tr><th>Closed</th><th>Style</th><th>Mode</th><th>Side</th><th>Contract</th><th>Entry</th><th>Exit</th><th>P&amp;L</th><th>R</th><th>Best / worst</th><th>Held</th><th>Exit reason</th><th>Notes</th><th></th></tr></thead><tbody>${all.slice(0, 100).map(j =>
+      `<tr><td>${new Date(j.exitT).toLocaleString([], { hour12: false, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td><td>${j.v === VER ? (j.style || 'swing') : 'v1'}</td><td>${j.mode}</td><td class="${dirCls(j.dir)}">${j.dir > 0 ? 'CALL' : 'PUT'}</td><td>${esc(j.inst)}</td><td>$${nf(j.entry, 2)}</td><td>$${nf(j.exitPx, 2)}</td>
       <td class="${cls(j.pnl)}">${sg(j.pnl, 2)}</td><td class="${cls(j.R)}">${sg(j.R, 2)}</td><td>${j.mfe != null ? `${sg(j.mfe, 2)} / ${sg(j.mae, 2)}R` : '—'}</td><td>${nf(j.mins ?? (j.exitT - j.entryT) / 60000, 0)} min</td><td>${esc(j.reason)}</td>
       <td><input class="noteIn" data-id="${j.id}" value="${esc(j.notes || '')}" placeholder="what happened?"></td><td><button class="btn sm" data-act="del" data-id="${j.id}">✕</button></td></tr>`).join('') || '<tr><td colspan="14" class="mut">No closed trades yet. Paper trades fill this automatically.</td></tr>'}</tbody>`;
   }
@@ -376,13 +538,16 @@
     return `<ul class="adv">${out.map(x => `<li>${x}</li>`).join('')}</ul>`;
   }
   function buildSettings() {
-    $('trSettings').innerHTML = Object.entries(LBL).map(([k, [l, mn, mx, st]]) => `<label>${l}<input type="number" id="set_${k}" min="${mn}" max="${mx}" step="${st}" value="${SET[k]}"></label>`).join('') +
-      `<label class="ck"><input type="checkbox" id="set_autoPaper" ${SET.autoPaper ? 'checked' : ''}> Auto paper-trade every signal (learns with no money at risk)</label>
+    const keys = Object.entries(LBL).filter(([k]) => COMMON_KEYS.has(k) || (SET.mode === 'scalp') === SCALP_KEYS.has(k));
+    $('trSettings').innerHTML = `<div class="ck" style="grid-column:1/-1;color:var(--text-secondary)">Showing ${SET.mode} settings. Switch mode at the top of the engine.</div>` + keys.map(([k, [l, mn, mx, st]]) => `<label>${l}<input type="number" id="set_${k}" min="${mn}" max="${mx}" step="${st}" value="${SET[k]}"></label>`).join('') +
+      `${SET.mode === 'scalp' ? `<label class="ck">Scalp these coins: ${CUR.map(c => `<label><input type="checkbox" class="sCoin" value="${c}" ${SET.sCoins.includes(c) ? 'checked' : ''}> ${c}</label>`).join(' ')}</label>
+       <label class="ck"><input type="checkbox" id="set_sHalf" ${SET.sHalf ? 'checked' : ''}> Book 50% at the partial target (more wins, but lower profit per trade in the backtest)</label>` : ''}<label class="ck"><input type="checkbox" id="set_autoPaper" ${SET.autoPaper ? 'checked' : ''}> Auto paper-trade every signal (learns with no money at risk)</label>
        <label class="ck"><input type="checkbox" id="set_adaptive" ${SET.adaptive ? 'checked' : ''}> Re-weight confirmations from results</label>
        <label class="ck"><input type="checkbox" id="set_autoTune" ${SET.autoTune ? 'checked' : ''}> Auto-tune the threshold (raise after poor runs, relax after good ones)</label>
        <div class="trrow"><button class="btn" data-act="defaults">Restore v2 defaults</button></div>`;
   }
   $('trSettings')?.addEventListener('change', e => {
+    if (e.target.classList.contains('sCoin')) { SET.sCoins = [...document.querySelectorAll('.sCoin:checked')].map(x => x.value); save(); return; }
     const id = e.target.id?.replace('set_', ''); if (!(id in DEF) || id === 'v') return;
     SET[id] = e.target.type === 'checkbox' ? e.target.checked : Math.min(+e.target.max, Math.max(+e.target.min, +e.target.value || DEF[id]));
     if (id === 'adaptive' || id === 'minTrades') updateWeights(); save(); jVer++;
@@ -393,7 +558,8 @@
     if (a === 'take' || a === 'skip') { const s = SIGNALS.find(x => String(x.t) === b.dataset.t && x.c === sel.cur); if (!s) return; if (a === 'skip') SIGNALS = SIGNALS.filter(x => x !== s); else openTrade(s, b.dataset.mode); }
     if (a === 'close' || a === 'exited') { const t = ACTIVE.find(x => x.id === b.dataset.id); if (t && t.cur != null) closeTrade(t, t.cur, a === 'exited' ? (t.exitAlert || 'Manual exit') : 'Manual exit'); }
     if (a === 'del') { JOURNAL = JOURNAL.filter(j => j.id !== b.dataset.id); updateWeights(); save(); jVer++; }
-    if (a === 'defaults') { SET = { ...DEF, qty: SET.qty }; buildSettings(); updateWeights(); save(); jVer++; }
+    if (a === 'defaults') { SET = { ...DEF, qty: SET.qty, mode: SET.mode }; buildSettings(); updateWeights(); save(); jVer++; }
+    if (a === 'mode') { SET.mode = b.dataset.v; SIGNALS = []; modeButtons(); buildSettings(); updateWeights(); save(); jVer++; }
     if (a === 'alerts') {
       try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); await audio.resume(); } catch { }
       try { if (window.Notification && Notification.permission === 'default') await Notification.requestPermission(); } catch { }
@@ -406,6 +572,7 @@
     renderSignal();
   });
   document.addEventListener('visibilitychange', async () => { if (wake && document.visibilityState === 'visible') try { wake = await navigator.wakeLock.request('screen'); } catch { } });
-  buildSettings(); updateWeights(); save();
+  function modeButtons() { document.querySelectorAll('[data-act="mode"]').forEach(x => x.classList.toggle('on', x.dataset.v === SET.mode)); const m = $('modeNote'); if (m) m.textContent = SET.mode === 'scalp' ? 'scalp: 1-min momentum bursts, exits on the coin price, max ' + SET.sHold + ' min' : 'swing: trend + volatility gates, holds for hours'; }
+  modeButtons(); buildSettings(); updateWeights(); save();
   window.afterTick = () => { try { renderSignal(); renderChecklist(); renderReview(); } catch (e) { console.error(e); } };
 })();

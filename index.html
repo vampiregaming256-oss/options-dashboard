@@ -137,14 +137,14 @@ details summary { cursor: pointer; color: var(--text-secondary); }
   </section>
 
   <section class="card span-12" id="trader">
-    <h2>Trade engine <small>option buying only · checklist → signal → plan → live management</small>
-      <span class="hbtns"><button class="btn" data-act="alerts">🔕 Enable alerts</button><button class="btn" data-act="wake">Keep screen on</button></span></h2>
+    <h2>Trade engine <small id="modeNote">option buying only</small>
+      <span class="hbtns"><span class="seg"><button data-act="mode" data-v="swing">Swing</button><button data-act="mode" data-v="scalp">Scalp</button></span><button class="btn" data-act="alerts">🔕 Enable alerts</button><button class="btn" data-act="wake">Keep screen on</button></span></h2>
     <div class="trgrid">
       <div id="trSignal"></div>
       <div id="trCheck"></div>
     </div>
     <details class="sets"><summary>Engine settings</summary><div id="trSettings" class="setgrid"></div></details>
-    <details class="sets"><summary>Why these rules (backtest, 30 days BTC + ETH)</summary>
+    <details class="sets"><summary>Why these rules (backtests, 30 days BTC + ETH)</summary>
       <p class="note" style="font-size:12px">v1 lost on every signal. A 30-day simulation of option buying (Black-76 pricing on Deribit DVOL, real bid–ask costs, time decay, 1-minute bars) showed where the losses came from:</p>
       <table class="plan"><thead><tr><th>Rule set</th><th>Trades</th><th>Win %</th><th>Avg per trade</th></tr></thead><tbody>
         <tr><td>v1 as it ran (8% spreads, 45-min time stop)</td><td>1268</td><td>17%</td><td class="neg">−0.43R</td></tr>
@@ -155,7 +155,16 @@ details summary { cursor: pointer; color: var(--text-secondary); }
         <tr><td>With 1-hour trend and realized ≥ implied</td><td>135</td><td>48%</td><td>+0.04R</td></tr>
         <tr><td>Moving the stop to breakeven at +0.5R</td><td>195</td><td>66%</td><td class="neg">−0.07R</td></tr>
       </tbody></table>
-      <p class="note" style="font-size:12px">So v2 adds hard gates (1-hour and 15-min trend, realized vs implied vol, spread ≤ 3%, costs vs expected move), holds for hours, doesn't move the stop to breakeven early, and pauses after losing streaks. The best price-only rules came out near break-even, inside the ±0.09R margin of error, so they are <b>not a proven profit</b>. The order-flow confirmations (CVD, book, options flow, skew) can't be backtested and must prove themselves in paper trading before you use real money.</p>
+      <p class="note" style="font-size:12px"><b>Scalp mode</b> (1-min momentum bursts, 30 days, with real spreads, fees of about 0.0003 coin per side, and time decay). A typical 5-minute BTC move is about $53, while an option round trip costs about $100 of BTC movement, so most scalps can't cover their costs:</p>
+      <table class="plan"><thead><tr><th>Scalp rule set</th><th>Trades</th><th>Win %</th><th>Avg per trade</th></tr></thead><tbody>
+        <tr><td>Pullback to EMA21 in trend (BTC)</td><td>1000</td><td>38%</td><td class="neg">−0.34R</td></tr>
+        <tr><td>Momentum burst, any volatility (BTC)</td><td>195</td><td>35%</td><td class="neg">−0.26R</td></tr>
+        <tr><td>Burst only when 1-min ATR ≥ cost (BTC)</td><td>24</td><td>50%</td><td>+0.18R</td></tr>
+        <tr><td>Same, with 50% booked at 3× ATR (BTC)</td><td>24</td><td>54%</td><td>+0.09R</td></tr>
+        <tr><td>Burst only when 1-min ATR ≥ cost (ETH)</td><td>22</td><td>32%</td><td class="neg">−0.20R</td></tr>
+      </tbody></table>
+      <p class="note" style="font-size:12px">So by default scalp mode trades BTC only, fires only when the 1-minute move is bigger than the live round-trip cost of the chosen contract, and exits on the BTC price: stop 3× ATR, target 6× ATR, max 30 min. 24 trades is a tiny sample, and ETH lost under the same rules, so treat scalp mode as an experiment and paper trade it first.</p>
+      <p class="note" style="font-size:12px"><b>Swing mode:</b> v2 adds hard gates (1-hour and 15-min trend, realized vs implied vol, spread ≤ 3%, costs vs expected move), holds for hours, doesn't move the stop to breakeven early, and pauses after losing streaks. The best price-only rules came out near break-even, inside the ±0.09R margin of error, so they are <b>not a proven profit</b>. The order-flow confirmations (CVD, book, options flow, skew) can't be backtested and must prove themselves in paper trading before you use real money.</p>
     </details>
     <div class="note">Rule-based decision support, not a guarantee and not financial advice. Start with paper trades and go live only once the review shows a positive expectancy over at least 20–30 trades. Signals, trades and the journal run only while this page is open, and are saved in this browser only.</div>
   </section>

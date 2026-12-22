@@ -16,6 +16,17 @@ All data is public market data streamed live from Deribit straight to your brows
 | Futures order flow | Footprint (1m/5m/15m), candle delta, POC, CVD, order book imbalance, big trades, funding (BTC/ETH perpetual) |
 
 ## Trade engine (option buying only)
+Two modes, switched at the top of the engine:
+- **Swing:** trend and volatility gates, holds for hours (details below).
+- **Scalp:** 1-minute momentum bursts on BTC (ETH optional). A signal needs all of these:
+  - the completed 1-minute candle is at least 1.8× ATR, on at least 2× average volume, and breaks the 15-minute high or low
+  - it agrees with the 15-minute trend
+  - the 1-minute ATR is at least the live round-trip cost (spread + fees) of the cheapest suitable contract
+  - order-flow confirmations (candle delta, CVD, book, big trades, options flow) score at least 50%
+
+  Exits trigger on the coin price: stop 3× ATR, target 6× ATR, at most 30 minutes, at most 6 scalps a day. In a 30-day backtest, BTC made +0.18R per trade over only 24 trades, while ETH lost. Most minutes are too slow for option scalping to pay for the spread.
+
+### Swing mode
 - **Checklist:** 14 checks are scored separately for a call and a put: trend (5m EMA), VWAP, RSI, 30-min breakout, CVD, candle delta, order book, aggressive options flow, skew change, gamma near spot, funding, IV affordability (must pass), theta and contract liquidity (must pass).
 - **Signal:** fires when the weighted score is at or above the threshold (default 70%), the must-pass checks are green, and the setup holds for 20 s. Then a cooldown applies.
 - **Plan:** contract near the target delta (default 0.45) on an expiry 4–14 days out. Entry at the ask. Stop, T1 and T2 come from ATR(5m), converted to premium with delta and gamma. The stop is never tighter than 15% or 2× the spread, and loses at most 35%.
